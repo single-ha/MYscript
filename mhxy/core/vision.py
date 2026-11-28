@@ -157,19 +157,13 @@ def _diag_log(msg, level="warn"):
     print(msg)
 
 
-def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val):
-    """匹配失败时保存诊断截图到 captures/，并打印日志。
-    不受 debug_log 控制，仅关键路径（diagnose_on_miss=True）且未命中时触发。
+def _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val):
+    """纯落盘：把一帧诊断图 + 元数据 JSON 写进 captures/YYYY-MM-DD/，并走日志钩子报一条。
 
-    同一（任务, 模板）在 _DIAG_THROTTLE_SEC 秒内最多留证一张，避免轮询循环里每帧拿一张淋水账。
-    文件名带毫秒时间戳，物理上不会与既有文件互相覆盖。"""
+    与节流无关——调用方（_save_match_diagnostic / MissDiagnostic.flush）自行决定何时调用。
+    文件名带毫秒时间戳，物理上不会覆盖既有文件。"""
     if scene_bgr is None:
         return
-    _now = time.time()
-    _key = (task_name, template_name)
-    if _now - _diag_last_ts.get(_key, 0.0) < _DIAG_THROTTLE_SEC:
-        return
-    _diag_last_ts[_key] = _now
     try:
         day = datetime.datetime.now().strftime("%Y-%m-%d")
         ts = datetime.datetime.now().strftime("%H%M%S_%f")[:-3]
@@ -178,7 +172,7 @@ def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, windo
         fname = f"match_fail_{safe_task}_{safe_template}_{day}_{ts}.png"
         fpath = str(CAPTURES_DIR / day / fname)
         os.makedirs(os.path.dirname(fpath), exist_ok=True)
-        
+
         ext = ".png"
         ok, buf = cv2.imencode(ext, scene_bgr)
         if ok:
@@ -201,11 +195,147 @@ def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, windo
         _diag_log(f"[诊断] 保存匹配失败截图异常：{e}", level="warn")
 
 
+# ---- 任务级延迟留证（重试/轮询统一走这里）----
+# 开启后，该任务内所有 diagnose_on_miss 失败只按 (任务,模板) 暂存最佳帧，不立即落盘；
+# 任务收尾 end_deferred_diagnostics() 才把仍未命中的各落一张。这样中间重试失败不产生截图
+# （user 2026-11-29 拍板：有重试机制的只有最后一次重试仍未识别到才截图留证）。
+_deferred_tasks = set()          # 按任务名单独开启的任务
+_deferred_all = False            # 全局开启（runner 一次运行开始时开、结束时关；日常链子任务名各异，必须全局）
+_deferred_miss = {}              # (task, template) -> MissDiagnostic
+
+
+def begin_deferred_diagnostics(task_name=None):
+    """开启延迟留证：task_name=None 表示全局（整次运行），否则只针对某任务。
+    开启后匹配失败只暂存最佳帧，不立即落盘。"""
+    global _deferred_all
+    if task_name:
+        _deferred_tasks.add(task_name)
+    else:
+        _deferred_all = True
+
+
+def _is_deferred(task_name):
+    return _deferred_all or task_name in _deferred_tasks
+
+
+def end_deferred_diagnostics(task_name=None, flush=True):
+    """结束延迟留证：把暂存的失败按模板各落一张最佳帧（flush=True）或全部丢弃。
+
+    已命中的模板在 MissDiagnostic 里标记为 hit，不会落盘——所以只有「整轮重试仍没认出」的
+    模板才会留证，正是「最后一次失败才截图」。task_name=None 表示收尾全局（整次运行）。"""
+    global _deferred_all
+    if task_name:
+        targets = [(t, tp) for (t, tp) in _deferred_miss if t == task_name]
+        _deferred_tasks.discard(task_name)
+    else:
+        targets = list(_deferred_miss)
+        _deferred_all = False
+    for key in targets:
+        d = _deferred_miss.get(key)
+        if d is None:
+            continue
+        if flush:
+            d.flush()
+        else:
+            d.mark_hit()
+        _deferred_miss.pop(key, None)
+
+
+def _note_hit(task_name, template_name):
+    """命中时把该 (任务,模板) 的暂存作废（延迟留证模式下）。"""
+    if _is_deferred(task_name):
+        d = _deferred_miss.get((task_name, template_name))
+        if d is not None:
+            d.mark_hit()
+
+
+def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val):
+    """诊断失败入口：延迟留证模式只暂存最佳帧；否则即时落盘并按（任务,模板）节流。"""
+    if scene_bgr is None:
+        return
+    if _is_deferred(task_name):
+        key = (task_name, template_name)
+        d = _deferred_miss.get(key)
+        if d is None:
+            d = _deferred_miss[key] = MissDiagnostic(task_name, template_name, threshold, window_rect)
+        d.observe(scene_bgr, max_val, window_rect)
+        return
+    _now = time.time()
+    _key = (task_name, template_name)
+    if _now - _diag_last_ts.get(_key, 0.0) < _DIAG_THROTTLE_SEC:
+        return
+    _diag_last_ts[_key] = _now
+    _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val)
+
+
+class MissDiagnostic:
+    """重试 / 轮询场景的「最后一次失败才留证」。
+
+    循环内每次匹配失败只把【得分最高的那一帧】留在内存（不落盘）；任一轮命中即丢弃；
+    只有调用方在整轮重试**彻底失败**后调用 flush() 才落盘一张。这样中间重试失败不产生截图。
+
+    用法：
+        diag = vision.MissDiagnostic(task, template, threshold, rect)
+        for attempt in range(max_tries):
+            m = vision.match(scene, tpl, threshold, miss_diag=diag)   # 不传 diagnose_on_miss
+            if m is not None:
+                ...                       # 命中，diag 内部已 mark_hit，自动作废
+                break
+        else:
+            diag.flush()                  # 整轮失败 → 才落盘一张「最像的一帧」
+    """
+    __slots__ = ("task_name", "template_name", "threshold", "window_rect",
+                 "best_score", "best_scene", "hit", "_flushed")
+
+    def __init__(self, task_name="", template_name="", threshold=0.0, window_rect=None):
+        self.task_name = task_name or ""
+        self.template_name = template_name or ""
+        self.threshold = float(threshold)
+        self.window_rect = window_rect
+        self.best_score = -1.0
+        self.best_scene = None
+        self.hit = False
+        self._flushed = False
+
+    def observe(self, scene_bgr, max_val, window_rect=None):
+        """匹配失败时记录候选（只保留得分最高那帧的副本）。由 match/match_multi 自动调用。"""
+        if self.hit or scene_bgr is None:
+            return
+        score = float(max_val)
+        if score >= self.best_score:
+            self.best_score = score
+            try:
+                self.best_scene = scene_bgr.copy()   # 抓图帧会被复用/覆盖，必须深拷贝
+            except Exception:
+                self.best_scene = None
+            if window_rect is not None:
+                self.window_rect = window_rect
+
+    def mark_hit(self):
+        """任一轮命中：丢弃暂存，整轮不再留证。"""
+        self.hit = True
+        self.best_scene = None
+
+    def flush(self):
+        """整轮重试彻底失败 → 落盘最佳帧一张。返回是否真的落了盘。
+        绕过节流是刻意的：flush 只会在最终失败时由调用方调用一次，不存在刷盘风险。"""
+        if self.hit or self._flushed or self.best_scene is None:
+            return False
+        self._flushed = True
+        _write_diagnostic(self.best_scene, self.template_name, self.task_name,
+                          self.threshold, self.window_rect, self.best_score)
+        self.best_scene = None
+        return True
+
+
 def match(scene_bgr, template_bgr, threshold, template_name="", task_name="", window_rect=None,
-           diagnose_on_miss=False, **_):
+           diagnose_on_miss=False, miss_diag=None, **_):
     """
     在 scene 里找 template。命中返回 (cx, cy, score)，cx/cy 为命中中心相对 scene 左上角；
     未命中返回 None。
+
+    miss_diag: 可选的 MissDiagnostic。命中时作废它、失败时只把最佳帧记入内存（不落盘）；
+               重试彻底失败后由调用方 diag.flush() 落盘一张。重试场景请用这个而非 diagnose_on_miss。
     """
     if scene_bgr is None or template_bgr is None:
         return None
@@ -215,14 +345,23 @@ def match(scene_bgr, template_bgr, threshold, template_name="", task_name="", wi
     # 同一帧内同一 (scene, template, threshold) 复用缓存，避免重复 matchTemplate 全图扫描
     cached = _match_cache_get(scene_bgr, template_bgr, threshold, kind="match")
     if cached is not _MISSING:
+        if cached is not None:
+            _note_hit(task_name, template_name)
+            if miss_diag is not None:
+                miss_diag.mark_hit()
         return cached
     res = cv2.matchTemplate(scene_bgr, template_bgr, cv2.TM_CCOEFF_NORMED)
     _, max_val, _, max_loc = cv2.minMaxLoc(res)
     if max_val >= threshold:
         result = (max_loc[0] + tw // 2, max_loc[1] + th // 2, float(max_val))
         _match_cache_put(scene_bgr, template_bgr, threshold, result, kind="match")
+        _note_hit(task_name, template_name)
+        if miss_diag is not None:
+            miss_diag.mark_hit()
         return result
-    # 匹配失败 → 按需诊断留证（仅关键路径 diagnose_on_miss=True 才截图）
+    # 匹配失败 → 延迟留证记入内存 / 即时留证（仅无重试的一次性匹配用 diagnose_on_miss）
+    if miss_diag is not None:
+        miss_diag.observe(scene_bgr, max_val, window_rect)
     if diagnose_on_miss:
         _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val)
     _match_cache_put(scene_bgr, template_bgr, threshold, None, kind="match")
@@ -230,14 +369,15 @@ def match(scene_bgr, template_bgr, threshold, template_name="", task_name="", wi
 
 
 def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, sort_origin_top_left=True,
-                template_name="", task_name="", window_rect=None, diagnose_on_miss=False, **_):
+                template_name="", task_name="", window_rect=None, diagnose_on_miss=False,
+                miss_diag=None, **_):
     """在 scene 里找 template 的【所有】命中点（多个同款按钮——如进副本列表里几个长一样的「进入」）。
 
     - 用 TM_CCOEFF_NORMED 全图扫，取所有 >= threshold 的局部峰值（非极大值抑制 NMS 防同一按钮重复圈中）
     - 每个命中返回 (cx, cy, score)，相对 scene 左上角
     - sort_origin_top_left=True 时按【先 y 后 x（先上后下、同行先左后右）】排序——即按行列排好，
       界面依此「第 N 个命中=第 N 个同款按钮」来定位。
-    - 没超 threshold 返回空列表 []。
+    - 没超 threshold 返回空列表 []。miss_diag 语义同 match：命中作废、失败只记内存、由调用方 flush。
     """
     if scene_bgr is None or template_bgr is None:
         return []
@@ -247,13 +387,19 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
     # 同一帧内同一 (scene, template, threshold) 复用缓存
     cached = _match_cache_get(scene_bgr, template_bgr, threshold, kind="match_multi")
     if cached is not _MISSING:
+        if cached:
+            _note_hit(task_name, template_name)
+            if miss_diag is not None:
+                miss_diag.mark_hit()
         return cached
     res = cv2.matchTemplate(scene_bgr, template_bgr, cv2.TM_CCOEFF_NORMED)
 
     # 局部极大值（邻居不比自己大才算峰值），再把低于阈值的滤掉
     ys, xs = np.where(res >= threshold)
     if ys.size == 0:
-        # 完全无峰值 → 按需诊断留证
+        # 完全无峰值 → 延迟留证记内存 / 即时留证（无重试一次性匹配）
+        if miss_diag is not None:
+            miss_diag.observe(scene_bgr, float(res.max()) if res.size else 0.0, window_rect)
         if diagnose_on_miss:
             _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, 0.0)
         _match_cache_put(scene_bgr, template_bgr, threshold, [], kind="match_multi")
@@ -266,6 +412,8 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
         if v >= float(res[y0:y1, x0:x1].max()):
             peaks.append((x + tw / 2, y + th / 2, v))
     if not peaks:
+        if miss_diag is not None:
+            miss_diag.observe(scene_bgr, float(res.max()) if res.size else 0.0, window_rect)
         if diagnose_on_miss:
             _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, 0.0)
         _match_cache_put(scene_bgr, template_bgr, threshold, [], kind="match_multi")
@@ -290,7 +438,9 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
         if len(accepted) >= max_hits:
             break
     if not accepted:
-        # NMS 后全被过滤 → 按需诊断留证
+        # NMS 后全被过滤 → 延迟留证记内存 / 即时留证
+        if miss_diag is not None:
+            miss_diag.observe(scene_bgr, float(res.max()) if res.size else 0.0, window_rect)
         if diagnose_on_miss:
             _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, 0.0)
         _match_cache_put(scene_bgr, template_bgr, threshold, [], kind="match_multi")
@@ -300,6 +450,9 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
         accepted.sort(key=lambda p: (p[1], p[0]))
     else:
         accepted.sort(key=lambda p: p[2], reverse=True)
+    _note_hit(task_name, template_name)
+    if miss_diag is not None:
+        miss_diag.mark_hit()
     _match_cache_put(scene_bgr, template_bgr, threshold, accepted, kind="match_multi")
     return accepted
 
