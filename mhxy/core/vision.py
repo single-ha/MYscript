@@ -7,7 +7,6 @@ import os
 import threading
 import time
 import datetime
-import json
 
 import numpy as np
 import cv2
@@ -157,38 +156,73 @@ def _diag_log(msg, level="warn"):
     print(msg)
 
 
-def _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val):
-    """纯落盘：把一帧诊断图 + 元数据 JSON 写进 captures/YYYY-MM-DD/，并走日志钩子报一条。
+def _diag_ascii(value):
+    """cv2.putText 只能画 ASCII；中文等非 ASCII 转义成 \\uXXXX，信息不丢。"""
+    return str(value).encode("unicode_escape").decode("ascii")
+
+
+def _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val,
+                      best_loc=None, tpl_wh=None):
+    """纯落盘：把一帧诊断图 + 图内信息条 + 最高分区域红框写进 captures/YYYY-MM-DD/。
+
+    原来另写一个同名 .json 元数据的做法已移除（user 2026-11-29）：任务/模板/阈值/
+    窗口矩形/时间画在 PNG 顶部；最高分放在红框旁的 best= 标注里，不再重复写 max/diff。
 
     与节流无关——调用方（_save_match_diagnostic / MissDiagnostic.flush）自行决定何时调用。
     文件名带毫秒时间戳，物理上不会覆盖既有文件。"""
     if scene_bgr is None:
         return
     try:
-        day = datetime.datetime.now().strftime("%Y-%m-%d")
-        ts = datetime.datetime.now().strftime("%H%M%S_%f")[:-3]
+        now = datetime.datetime.now()
+        day = now.strftime("%Y-%m-%d")
+        ts = now.strftime("%H%M%S_%f")[:-3]
         safe_template = template_name.replace("/", "_").replace("\\", "_")
         safe_task = task_name.replace("/", "_").replace("\\", "_")
         fname = f"match_fail_{safe_task}_{safe_template}_{day}_{ts}.png"
         fpath = str(CAPTURES_DIR / day / fname)
         os.makedirs(os.path.dirname(fpath), exist_ok=True)
 
+        # 信息直接画进 PNG：max/diff 已由红框旁的 best= 标注承担，顶部只留阈值和背景信息。
+        img = scene_bgr.copy()
+        h, w = img.shape[:2]
+        lines = [
+            f"task={_diag_ascii(task_name)} tpl={_diag_ascii(template_name)}",
+            f"thr={float(threshold):.3f}",
+            f"rect={_diag_ascii(window_rect)} ts={now.isoformat(timespec='milliseconds')}",
+        ]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.42
+        pad = 4
+        line_h = 15
+        band_h = min(h, pad * 2 + line_h * len(lines))
+        cv2.rectangle(img, (0, 0), (w - 1, band_h - 1), (0, 0, 0), -1)
+        for i, line in enumerate(lines):
+            y = min(h - 2, pad + line_h * i + 11)
+            cv2.putText(img, line, (pad, y), font, font_scale,
+                        (255, 255, 255), 1, cv2.LINE_AA)
+
+        # 红框圈出【最高分但没过阈值】的那一块。best_loc 是模板左上角在 scene 内的坐标，
+        # tpl_wh 是模板 (宽, 高)，二者由 match/match_multi 在算 minMaxLoc 时一并带过来。
+        if best_loc is not None and tpl_wh:
+            try:
+                bx, by = int(best_loc[0]), int(best_loc[1])
+                bw, bh = int(tpl_wh[0]), int(tpl_wh[1])
+                x0, y0 = max(0, bx), max(0, by)
+                x1, y1 = min(w - 1, bx + bw - 1), min(h - 1, by + bh - 1)
+                if x0 <= x1 and y0 <= y1:
+                    cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 255), 2)
+                    lx = max(0, min(x0, max(0, w - 160)))
+                    ly = max(band_h + 12, y0 - 4)
+                    ly = min(ly, h - 2)
+                    cv2.putText(img, f"best={float(max_val):.3f}@({bx},{by})",
+                                (lx, ly), font, font_scale, (0, 0, 255), 1, cv2.LINE_AA)
+            except Exception:
+                pass
+
         ext = ".png"
-        ok, buf = cv2.imencode(ext, scene_bgr)
+        ok, buf = cv2.imencode(ext, img)
         if ok:
             buf.tofile(fpath)
-            # 同时写元数据 JSON
-            meta = {
-                "template": template_name,
-                "task": task_name,
-                "threshold": float(threshold),
-                "max_val": float(max_val),
-                "window_rect": window_rect,
-                "timestamp": datetime.datetime.now().isoformat(),
-            }
-            meta_path = fpath.replace(".png", ".json")
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, ensure_ascii=False, indent=2)
             _diag_log(f"[诊断] 匹配失败已留证：{fpath}  (模板={template_name}, 任务={task_name}, "
                       f"阈值={threshold:.2f}, 最高分={max_val:.3f})", level="warn")
     except Exception as e:
@@ -249,7 +283,8 @@ def _note_hit(task_name, template_name):
             d.mark_hit()
 
 
-def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val):
+def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val,
+                           best_loc=None, tpl_wh=None):
     """诊断失败入口：延迟留证模式只暂存最佳帧；否则即时落盘并按（任务,模板）节流。"""
     if scene_bgr is None:
         return
@@ -258,14 +293,15 @@ def _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, windo
         d = _deferred_miss.get(key)
         if d is None:
             d = _deferred_miss[key] = MissDiagnostic(task_name, template_name, threshold, window_rect)
-        d.observe(scene_bgr, max_val, window_rect)
+        d.observe(scene_bgr, max_val, window_rect, best_loc, tpl_wh)
         return
     _now = time.time()
     _key = (task_name, template_name)
     if _now - _diag_last_ts.get(_key, 0.0) < _DIAG_THROTTLE_SEC:
         return
     _diag_last_ts[_key] = _now
-    _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val)
+    _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val,
+                      best_loc, tpl_wh)
 
 
 class MissDiagnostic:
@@ -285,7 +321,7 @@ class MissDiagnostic:
             diag.flush()                  # 整轮失败 → 才落盘一张「最像的一帧」
     """
     __slots__ = ("task_name", "template_name", "threshold", "window_rect",
-                 "best_score", "best_scene", "hit", "_flushed")
+                 "best_score", "best_scene", "best_loc", "tpl_wh", "hit", "_flushed")
 
     def __init__(self, task_name="", template_name="", threshold=0.0, window_rect=None):
         self.task_name = task_name or ""
@@ -294,11 +330,13 @@ class MissDiagnostic:
         self.window_rect = window_rect
         self.best_score = -1.0
         self.best_scene = None
+        self.best_loc = None        # 最高分模板左上角 (x, y)，scene 局部坐标
+        self.tpl_wh = None          # 模板 (宽, 高)，用于在 best_scene 上画框
         self.hit = False
         self._flushed = False
 
-    def observe(self, scene_bgr, max_val, window_rect=None):
-        """匹配失败时记录候选（只保留得分最高那帧的副本）。由 match/match_multi 自动调用。"""
+    def observe(self, scene_bgr, max_val, window_rect=None, best_loc=None, tpl_wh=None):
+        """匹配失败时记录候选（只保留得分最高那帧的副本 + 该帧的框位置）。由 match/match_multi 自动调用。"""
         if self.hit or scene_bgr is None:
             return
         score = float(max_val)
@@ -308,6 +346,8 @@ class MissDiagnostic:
                 self.best_scene = scene_bgr.copy()   # 抓图帧会被复用/覆盖，必须深拷贝
             except Exception:
                 self.best_scene = None
+            self.best_loc = best_loc
+            self.tpl_wh = tpl_wh
             if window_rect is not None:
                 self.window_rect = window_rect
 
@@ -323,7 +363,8 @@ class MissDiagnostic:
             return False
         self._flushed = True
         _write_diagnostic(self.best_scene, self.template_name, self.task_name,
-                          self.threshold, self.window_rect, self.best_score)
+                          self.threshold, self.window_rect, self.best_score,
+                          self.best_loc, self.tpl_wh)
         self.best_scene = None
         return True
 
@@ -361,9 +402,10 @@ def match(scene_bgr, template_bgr, threshold, template_name="", task_name="", wi
         return result
     # 匹配失败 → 延迟留证记入内存 / 即时留证（仅无重试的一次性匹配用 diagnose_on_miss）
     if miss_diag is not None:
-        miss_diag.observe(scene_bgr, max_val, window_rect)
+        miss_diag.observe(scene_bgr, max_val, window_rect, max_loc, (tw, th))
     if diagnose_on_miss:
-        _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val)
+        _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect,
+                               max_val, max_loc, (tw, th))
     _match_cache_put(scene_bgr, template_bgr, threshold, None, kind="match")
     return None
 
@@ -393,15 +435,18 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
                 miss_diag.mark_hit()
         return cached
     res = cv2.matchTemplate(scene_bgr, template_bgr, cv2.TM_CCOEFF_NORMED)
+    # 全局最高分及其左上角：失败留证要用它画红框；原来诊断分数写死 0.0 的问题一并修正。
+    _, max_val, _, max_loc = cv2.minMaxLoc(res)
 
     # 局部极大值（邻居不比自己大才算峰值），再把低于阈值的滤掉
     ys, xs = np.where(res >= threshold)
     if ys.size == 0:
         # 完全无峰值 → 延迟留证记内存 / 即时留证（无重试一次性匹配）
         if miss_diag is not None:
-            miss_diag.observe(scene_bgr, float(res.max()) if res.size else 0.0, window_rect)
+            miss_diag.observe(scene_bgr, max_val, window_rect, max_loc, (tw, th))
         if diagnose_on_miss:
-            _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, 0.0)
+            _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect,
+                                   max_val, max_loc, (tw, th))
         _match_cache_put(scene_bgr, template_bgr, threshold, [], kind="match_multi")
         return []
     peaks = []
@@ -413,9 +458,10 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
             peaks.append((x + tw / 2, y + th / 2, v))
     if not peaks:
         if miss_diag is not None:
-            miss_diag.observe(scene_bgr, float(res.max()) if res.size else 0.0, window_rect)
+            miss_diag.observe(scene_bgr, max_val, window_rect, max_loc, (tw, th))
         if diagnose_on_miss:
-            _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, 0.0)
+            _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect,
+                                   max_val, max_loc, (tw, th))
         _match_cache_put(scene_bgr, template_bgr, threshold, [], kind="match_multi")
         return []
 
@@ -440,9 +486,10 @@ def match_multi(scene_bgr, template_bgr, threshold, max_hits=32, nms_iou=0.4, so
     if not accepted:
         # NMS 后全被过滤 → 延迟留证记内存 / 即时留证
         if miss_diag is not None:
-            miss_diag.observe(scene_bgr, float(res.max()) if res.size else 0.0, window_rect)
+            miss_diag.observe(scene_bgr, max_val, window_rect, max_loc, (tw, th))
         if diagnose_on_miss:
-            _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, 0.0)
+            _save_match_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect,
+                                   max_val, max_loc, (tw, th))
         _match_cache_put(scene_bgr, template_bgr, threshold, [], kind="match_multi")
         return []
     if sort_origin_top_left:

@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
 """OCR 文字识别封装（RapidOCR / PP-OCRv6 ONNX 模型，离线、随包携带）。
 
-用途：读取商品价格列这种「规整数字」文本，替代逐位模板匹配（旧 core/digits.py）。
+用途：读取商品价格列这种「规整数字」文本（替代旧 core/digits.py），也用于秘境任务栏
+「通关」这类中文短词的关键词判定。
 为什么不用 RapidOCR 的默认全流程：检测+方向分类+识别三模型串起来约 1.1s/帧，秒抢场景太慢；
-本模块自己用 OpenCV 做行切分（价格列布局规则、横向投影即可），每行只跑识别模型：
+本模块自己用 OpenCV 做行切分（布局规则、横向投影即可），每行只跑识别模型：
   · 首次初始化（只加载 20MB 的 rec 模型）约 1.2s；
-  · 10 行价格约 0.16s/帧（单字识别 ~17ms）。
+  · 单条短词 ~17ms；10 行价格约 0.16s/帧。
 引擎全局单例、延迟初始化：不跑本任务就不会付出加载模型的开销。
 
 对外入口：
   is_available()                     —— 依赖/模型是否就绪（preflight 用，便宜）
   read_prices(scene_bgr, min_conf)   —— [(价格, 行中心y, 置信度), ...]
+  read_texts(scene_bgr, min_conf)    —— [(原文, 置信度, 行中心y), ...]（通用中文短词）
+  contains_text(scene_bgr, keyword)  —— (是否命中, 命中行详情)，用于「通关」这类文字判定
   diagnose_region(...)               —— 读价失败时的诊断图与中间量
 """
 
@@ -18,6 +21,7 @@ import importlib.util
 import os
 import re
 import time
+import unicodedata
 
 import cv2
 import numpy as np
@@ -182,6 +186,57 @@ def read_prices(scene_bgr, min_conf=0.5):
             continue
         out.append((price, cy, score))
     return out
+
+
+def _norm_text(text):
+    """NFKC + 去空白：全角/半角、行内空格不影响「通关」这类关键词匹配。"""
+    if not text:
+        return ""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text))).lower()
+
+
+def read_texts(scene_bgr, min_conf=0.0):
+    """按行识别文本：返回 [(原文, 置信度, 行中心y), ...]。
+
+    与 read_prices 共用二值化/切行/裁剪，但不做数字解析——中文短词（如任务栏「通关」）
+    也走同一套 RapidOCR 单例，典型一行约 17ms。"""
+    if scene_bgr is None or scene_bgr.size == 0:
+        return []
+    gray = cv2.cvtColor(scene_bgr, cv2.COLOR_BGR2GRAY)
+    bw, has_ink = _binarize(gray)
+    if not has_ink or bw is None:
+        return []
+    bands = _row_bands(bw)
+    if not bands:
+        return []
+    engine = get_engine()
+    out = []
+    for band in bands:
+        crop, cy = _row_crop(scene_bgr, bw, band)
+        if crop is None:
+            continue
+        try:
+            res = engine(crop)
+        except Exception:
+            continue
+        if not res or not res.txts:
+            continue
+        score = float(res.scores[0])
+        if score < min_conf:
+            continue
+        out.append((str(res.txts[0]), score, cy))
+    return out
+
+
+def contains_text(scene_bgr, keyword, min_conf=0.6):
+    """图中任一行识别文本包含 keyword 即命中。返回 (bool, detail)；detail=(原文, 置信度, y)。"""
+    key = _norm_text(keyword)
+    if not key:
+        return False, None
+    for text, score, cy in read_texts(scene_bgr, min_conf=min_conf):
+        if key in _norm_text(text):
+            return True, (text, score, cy)
+    return False, None
 
 
 def diagnose_region(scene_bgr, min_conf=0.5, save_dir=None):

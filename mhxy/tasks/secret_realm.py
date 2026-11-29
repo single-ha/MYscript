@@ -12,17 +12,18 @@
 → 点「确定」(选了副本才有)→ 点「继续挑战」
    ⚠ 等「继续挑战」超时（默认 20s 还没出现）= 今日秘境已完成（次数用完/无后续关卡可战），
      不再续跑，直接判定该号本任务完成、进入下个任务（日常里即切换下一步）。
-   → 没有「挑战」按钮、也不会自动战斗：点右侧任务栏的秘境任务条目（sr_nav）
+   → 没有「挑战」按钮、也不会自动战斗：任务栏区域标定（nav_region）的中心
      → 角色自动寻路到 NPC → 自动战斗开始（点完继续挑战后画面右侧出现的是该任务栏条目）
    → 难度关卡不再自动：实时盯「进入战斗」按钮，一出现就点它续战（累计点击数）。
-  → 结束判定（转「离开」）三条：
+  → 结束判定（转「离开」）四条：
      ①命中「失败」标志 → 先点掉失败结算，「离开」按钮才点得到；
-     ②命中可选「通关」标志(sr_clear) → 一轮秘境已打完，立刻判本轮结束、去点「离开」
-       （不必等战斗次数凑满或非战斗计时；该模板未标则不启用这条，自动回退③）；
+     ②用 OCR 在任务栏区域(nav_region)识别到「通关」→ 一轮秘境已打完，立刻判本轮结束、去点「离开」
+       （连续 2 次命中才确认，避免过场闪帧误判；不必等战斗次数凑满或非战斗计时）；
      ③累计点「进入战斗」达 N 次（N = 难度关卡战斗次数，配置卡可调）后、当前处于非战斗态
        且**非战斗态已连续维持 10s 以上**（防止过场/切换动画被误判为战斗结束）
        （未匹配到共享「战斗界面标志」battle_flag）→ 点「离开」退出秘境。
         注意：每次点完「进入战斗」先等约 1s 再判战斗态，避免过场被误判为已结束。
+      ④单轮计时超过 battle_timeout_sec（默认 3600s）仍未结束 → 强制切「离开」收尾。
   → 每个号只进一次秘境（不再重开活动多轮）。
 
 ★ 多开轮转（用户要求「多号之间每一步都轮转」）：
@@ -39,6 +40,7 @@
 import time
 
 from ..core import vision
+from ..core import ocr as ocr_mod
 from ..core import window as win_mod
 from ..core import rotation
 from ..core import scan
@@ -61,13 +63,12 @@ S_LEAVE = "LEAVE"                   # 失败/超时后：点「离开」收尾�
 # 战斗标识与「参加」按钮走公共共享模板 tasks.shared.templates（「任务配置」页「全局共享标定」卡标定，全任务共用），
 # task_config 已把它们叠加进本任务 templates，用同 key（battle_flag / join_button）读，不必各自标。
 _FLAG_KEYS = ["sr_entry", "sr_select", "sr_dungeon_enter", "sr_confirm",
-              "sr_continue", "sr_nav", "sr_enter_battle", "sr_leave",
-              "sr_fail", "sr_clear", "battle_flag", "join_button"]
-# 必备：缺失则 preflight 阻断。（结束判定改用「累计点进入战斗 N 次 + 非战斗态」，不再需要胜利标志。）
-# 通关标志 sr_clear 为【可选】：标了就多一条「识别到通关即判本轮打完」的结束路径，未标则回退战斗次数判定。
+              "sr_continue", "sr_enter_battle", "sr_leave",
+              "sr_fail", "battle_flag", "join_button"]
+# 必备：缺失则 preflight 阻断。（通关改由 nav_region 的 OCR 判定，sr_clear 模板标定已删除。）
 # 参加按钮 join_button 走共享注入，也列入此表让 preflight 一并拦截（缺失时指路到「全局共享标定」卡）。
 _REQUIRED_FLAGS = ["sr_entry", "sr_select",
-                   "sr_continue", "sr_nav", "sr_enter_battle", "sr_leave",
+                   "sr_continue", "sr_enter_battle", "sr_leave",
                    "join_button"]
 
 
@@ -75,13 +76,15 @@ _REQUIRED_FLAGS = ["sr_entry", "sr_select",
 class SecretRealmTask(Task):
     name = "secret_realm"
     title = "秘境降妖"
-    description = "自动开活动→参加→秘境降妖→选副本/确定/继续挑战/点右侧任务栏寻路→盯进入战斗续战，失败或难度关卡战满即离开（支持多开轮转）"
+    description = "自动开活动→参加→秘境降妖→选副本/确定/继续挑战/点任务栏区域中心寻路→盯进入战斗续战，失败或难度关卡战满即离开（支持多开轮转）"
     CHAINS_PER_WINDOW = True   # 可做「日常·每窗口独立链」
 
     CALIBRATION = {
         "regions": [
             ("scene", "主识别区", "留空=整个窗口当识别区(推荐)；对话框/各按钮/失败等标志都在这里找", True),
             # activity_list 已在「任务配置」页「全局共享标定」卡统一标定（全任务共用），见 tasks.shared
+            ("nav_region", "任务栏区域", "点「继续挑战」后画面右侧任务栏里的当前秘境任务条目所在区域；"
+                                        "脚本直接点这个区域的中心触发寻路（原来框 sr_nav 模板的标定已删除）"),
         ],
         "templates": [
             ("sr_entry", "活动卡片入口", "活动列表里要点「参加」的那张卡片，框图标+文字、要独特"),
@@ -91,13 +94,10 @@ class SecretRealmTask(Task):
                                                        "几个进入长得一样，运行时只在左下角比例框里找；没有选副本环节可不标", True),
             ("sr_confirm", "「确定」按钮", "选完副本后弹出的「确定」按钮；不选副本就没有这一步，可不标", True),
             ("sr_continue", "「继续挑战」按钮", "确定后出现的「继续挑战」按钮"),
-            ("sr_nav", "右侧任务栏·秘境任务条目", "点「继续挑战」后画面右侧任务栏里的当前秘境任务条目"
-                                                   "（没有「挑战」按钮、不会自动战斗，点它会自动寻路到NPC开始战斗）"),
+            # 右侧任务栏不再框模板：改在「区域」页标 nav_region，运行直接点区域中心。
             ("sr_enter_battle", "「进入战斗」按钮", "难度关卡处不再自动、需要手动点的「进入战斗」按钮（监控期一出现就点）"),
             ("sr_leave", "「离开」按钮", "失败/通关后点的「离开」按钮，点它退出秘境"),
             ("sr_fail", "「失败」标志", "战斗失败时屏幕上的「失败」字样/弹窗，判定该退出（先点它结算，离开才点得到）", True),
-            ("sr_clear", "「通关」标志", "一轮秘境全部打完时屏幕上的「通关/胜利」字样或结算画面（可选）。标了就多一条结束判定："
-                                         "识别到它立刻判本轮打完、去点离开，不必等战斗次数凑满；不标则只靠「战满N次+非战斗态」判定", True),
             # 战斗界面标志 battle_flag 走「任务配置」页「全局共享标定」卡统一标定（全任务共用），
             # 用于判「非战斗态」（结束判定）：未匹配到它=非战斗。
         ],
@@ -116,6 +116,10 @@ class SecretRealmTask(Task):
             if not regions.get(rk):
                 problems.append(f"『{label}』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
 
+        # 右侧任务栏改为区域点击：不再靠 sr_nav 模板，必须标出 nav_region 才能点中心寻路。
+        if not regions.get("nav_region"):
+            problems.append("『任务栏区域』未标定 —— 请在秘境标定向导里框选右侧任务栏的秘境任务条目区域")
+
         for tk in _REQUIRED_FLAGS:
             path = templates.get(tk)
             if not path or vision.load_template(path) is None:
@@ -133,10 +137,13 @@ class SecretRealmTask(Task):
 
         # 可选模板缺失只提示
         for tk, label in [("sr_dungeon_enter", "选副本-进入"), ("sr_confirm", "确定(选副本后才有)"),
-                          ("sr_fail", "失败"), ("sr_clear", "通关(识别到即判本轮打完)"),
-                          ("battle_flag", "战斗界面标志(判非战斗态/结束)")]:
+                          ("sr_fail", "失败"), ("battle_flag", "战斗界面标志(判非战斗态/结束)")]:
             if not templates.get(tk) or vision.load_template(templates.get(tk)) is None:
                 ctx.log(f"提示：可选模板『{tk}』({label})未标定，将降级处理（可靠性略降）。", level="warn")
+
+        # 通关判定完全依赖 OCR（nav_region 里认「通关」）：依赖缺失应明确拦截而不是静默降级。
+        if not ocr_mod.is_available():
+            problems.append("OCR 依赖不可用（需 rapidocr + onnxruntime）—— 无法用任务栏区域识别『通关』结束判定")
 
         return (len(problems) == 0), problems
 
@@ -195,7 +202,11 @@ class SecretRealmTask(Task):
     def make_chain_driver(self, wctx):
         """给定单窗口上下文，返回 (record, step_fn)。step_fn() 推进该窗口本任务状态机一步
         （沿用 run() 同款 _step_once），record["done"]=本任务在该窗口完成。
-        与 run() 共用 _new_record/_step_once，不自跑 rotation、不切前台（由日常总轮转统一切）。"""
+        与 run() 共用 _new_record/_step_once，不自跑 rotation、不切前台（由日常总轮转统一切）。
+
+        ⚠ 日常链不走 _run()，所以本任务自己的 time_limit_min 必须在这里兜住：
+        到点先切 S_LEAVE 走正常「离开」收尾（未进秘境就直接结束），离开流程再超时
+        step_timeout_sec+5s 才强制 done，避免把号留在副本里或卡死日常链。"""
         tc = wctx.task_cfg(self.name)
         loop = tc["loop"]
         regions = tc["regions"]
@@ -203,7 +214,43 @@ class SecretRealmTask(Task):
         self.flags = self._load_flags(tc)
         self.battle_rounds = max(1, int(loop.get("battle_rounds", 3)))
         rec = self._new_record(wctx)
-        return rec, (lambda: self._step_once(wctx, rec, loop, regions, threshold))
+        try:
+            time_limit = float(loop.get("time_limit_min", 0) or 0)
+        except (TypeError, ValueError):
+            time_limit = 0.0
+        deadline = time.time() + time_limit * 60 if time_limit > 0 else None
+        try:
+            leave_grace = max(5.0, float(loop.get("step_timeout_sec", 20)) + 5.0)
+        except (TypeError, ValueError):
+            leave_grace = 25.0
+        timeup_logged = False
+
+        def step_once():
+            nonlocal timeup_logged
+            now = time.time()
+            if deadline and now >= deadline:
+                if not timeup_logged:
+                    timeup_logged = True
+                    rec["timeup"] = True
+                    wctx.log(f"已达秘境时间上限 {time_limit:g} 分钟，切到「离开」收尾。", level="warn")
+                    if rec.get("entered_battle"):
+                        self._goto(rec, S_LEAVE)
+                    else:
+                        wctx.log("尚未进入秘境战斗，时间上限到 → 直接结束该号。", level="warn")
+                        rec["done"] = True
+                if rec.get("done"):
+                    return
+                if not rec.get("t_timeup"):
+                    rec["t_timeup"] = now
+                if now - rec["t_timeup"] >= leave_grace:
+                    wctx.log("时间上限后的离开收尾超时，强制结束该号。", level="warn")
+                    rec["done"] = True
+                    return
+                self._step_once(wctx, rec, loop, regions, threshold)
+                return
+            self._step_once(wctx, rec, loop, regions, threshold)
+
+        return rec, step_once
 
     # ------------------------------------------------------------------
     # 多开轮转：上下文与每号状态记录
@@ -226,6 +273,8 @@ class SecretRealmTask(Task):
                 "t_battle": 0.0, "t_diag": 0.0, "scrolls": 0,
                 "picked_dungeon": False, "entered_battle": False,
                 "eb_clicks": 0, "t_eb": 0.0, "t_non_battle": 0.0,
+                "t_clear_ocr_check": 0.0, "t_clear_ocr_hit1": 0.0,
+                "timeup": False, "t_timeup": 0.0,
                 "runs": 0, "recover": 0, "done": False, "dead_logged": False}
 
     @staticmethod
@@ -388,32 +437,36 @@ class SecretRealmTask(Task):
                     "不再续跑，进入下个任务。", level="warn")
             rec["done"] = True
 
-    # ---- 点右侧任务栏的秘境任务条目寻路到NPC → 自动战斗开始（没有「挑战」按钮；点条目触发寻路）----
-    #   首击常被游戏当成「聚焦/选中」吞掉（和抓鬼 gg_nav 同款），需隔 nav_double_gap_sec 补点一次。
+    # ---- 点任务栏区域中心寻路到NPC → 自动战斗开始（不再匹配 sr_nav 模板）----
+    #   首击常被游戏当成「聚焦/选中」吞掉，需隔 nav_double_gap_sec 补点一次。
     def _do_nav(self, ctx, rec, loop, regions, threshold):
+        # 右侧任务栏不再靠模板匹配：直接点任务栏区域标定的中心。区域是窗口内 [x,y,w,h]。
+        nav_region = regions.get("nav_region")
+        nav_rect = ctx.window.region_to_screen_rect(nav_region) if nav_region else None
+        center = ctx.window.region_center_screen(nav_region) if nav_region else None
+        if center is None:
+            if self._state_elapsed(rec) > loop.get("step_timeout_sec", 20):
+                ctx.log("任务栏区域未标定或窗口无效，无法点击寻路；仍进入战斗监控（靠 进入战斗/失败 兜底）。",
+                        level="warn")
+                self._enter_battle(rec)
+            return
+
+        x, y = center
         scene_rect = self._scene_rect(ctx, regions)
         cur = ctx.window.grab_screen(scene_rect)
-        hit = self._match_scene(cur, scene_rect, "sr_nav", threshold)
-        if hit is not None:
-            self._diag_nav(ctx, cur, scene_rect, loop, "命中", hit)   # [调试] 仅调试开关开时走
-            # 点击「秘境条目」诊断截图（仅一张，类似 dbg_nav_..._命中）
-            self._diag_click(ctx, cur, scene_rect, loop, "秘境条目", hit)
-            self._click_at_verified(ctx, hit[0], hit[1], "秘境条目")
-            ctx.log(f"点右侧任务栏·秘境条目寻路到NPC（{hit[2]:.3f}）。", level="hit")
-            gap = loop.get("nav_double_gap_sec", 0.3)
-            if gap > 0:
-                self._interruptible_sleep(ctx, self._jitter(gap, ctx))
-                # 补点「秘境条目」诊断截图（仅一张）
-                self._diag_click(ctx, cur, scene_rect, loop, "秘境条目(补点)", hit)
-                self._click_at_verified(ctx, hit[0], hit[1], "秘境条目(补点)")
-                ctx.log(f"补点「秘境条目」（防首击被吞，间隔 {gap:.1f}s）。", level="hit")
-            self._diag_nav_postclick(ctx, loop, regions, threshold)   # [调试] 仅调试开关开时走
-            self._enter_battle(rec)
-            return
-        self._diag_nav(ctx, cur, scene_rect, loop, "未命中", None)     # [调试] 仅调试开关开时走
-        if self._state_elapsed(rec) > loop.get("step_timeout_sec", 20):
-            ctx.log("没点到右侧任务栏秘境条目，仍进入战斗监控（靠 进入战斗/失败 兜底）。", level="warn")
-            self._enter_battle(rec)
+        self._diag_nav(ctx, cur, scene_rect, loop, "区域中心", (x, y), nav_rect)  # [调试] 仅开关开时走
+        self._diag_click(ctx, cur, scene_rect, loop, "任务栏区域", (x, y))
+        self._click_at_verified(ctx, x, y, "任务栏区域")
+        ctx.log(f"点任务栏区域中心寻路到NPC（区域={tuple(nav_rect) if nav_rect else None}, 点=({x},{y})）。",
+                level="hit")
+        gap = loop.get("nav_double_gap_sec", 0.3)
+        if gap > 0:
+            self._interruptible_sleep(ctx, self._jitter(gap, ctx))
+            self._diag_click(ctx, cur, scene_rect, loop, "任务栏区域(补点)", (x, y))
+            self._click_at_verified(ctx, x, y, "任务栏区域(补点)")
+            ctx.log(f"补点「任务栏区域」（防首击被吞，间隔 {gap:.1f}s）。", level="hit")
+        self._diag_nav_postclick(ctx, loop, regions, threshold)   # [调试] 仅调试开关开时走
+        self._enter_battle(rec)
 
     # ---- [调试] 秘境寻路（S_NAV）诊断：仅 config.debug_log 打开时走；关时零开销 ----
     def _click_at_verified(self, ctx, x, y, label):
@@ -444,9 +497,9 @@ class SecretRealmTask(Task):
             return False
         return True
 
-    def _diag_nav(self, ctx, scene, scene_rect, loop, tag, hit):
-        """[调试] 记录 S_NAV 一步的匹配/窗口/光标状态并存一张标注截图，定位
-        「点了右侧任务栏秘境条目却不寻路」。只在调试开关开时执行（节流 + 每次运行限量存图）。
+    def _diag_nav(self, ctx, scene, scene_rect, loop, tag, point, nav_rect=None):
+        """[调试] 记录 S_NAV 一步的点击目标/窗口/光标状态并存一张标注截图，定位
+        「点了任务栏区域中心却不寻路」。只在调试开关开时执行（节流 + 每次运行限量存图）。
         节流键 nav_debug_cooldown_sec(默认5s)、限量 nav_debug_max_shots(默认8张/次运行)。"""
         if not self._nav_debug_ready(ctx, loop):
             return
@@ -464,35 +517,38 @@ class SecretRealmTask(Task):
                 cursor = input_mod.get_cursor()
             except Exception:
                 cursor = None
-            tpl = self.flags.get("sr_nav")
-            best = vision.best_score(scene, tpl) if (scene is not None and tpl is not None) else (0.0, None)
-            local = ((hit[0] - scene_rect[0], hit[1] - scene_rect[1]) if (hit and scene_rect) else None)
+            local = ((int(point[0]) - scene_rect[0], int(point[1]) - scene_rect[1])
+                     if point and scene_rect else None)
+            nav_txt = tuple(int(v) for v in nav_rect) if nav_rect else None
             ctx.log(
                 f"[调试] S_NAV[{tag}] 前台={fg} 光标={cursor} 窗口rect={tuple(wrect) if wrect else None} "
                 f"scene={tuple(scene.shape[:2]) if scene is not None else None} "
                 f"scene_rect={tuple(scene_rect) if scene_rect else None} "
-                f"nav命中(屏幕)={hit} 局部={local} raw最高={best[0]:.3f}@{best[1]}", level="debug")
-            if scene is None:
+                f"点击目标(屏幕)={tuple(int(v) for v in point) if point else None} 局部={local} "
+                f"nav_region(屏幕)={nav_txt}", level="debug")
+            if scene is None or point is None:
                 return
-            marks = [(local[0], local[1], hit[2])] if (hit and local) else []
-            note = f"S_NAV {tag} fg={fg} best={best[0]:.2f}"
+            # 区域中心点击没有模板分数：用区域宽高在调试图上画一个框，只标点击十字和区域。
+            marks = []
+            tpl_wh = None
+            if nav_rect is not None and scene_rect is not None and len(nav_rect) >= 4:
+                rw, rh = int(nav_rect[2]), int(nav_rect[3])
+                if rw > 0 and rh > 0:
+                    marks = [(int(nav_rect[0] - scene_rect[0] + rw // 2),
+                              int(nav_rect[1] - scene_rect[1] + rh // 2), 1.0)]
+                    tpl_wh = (rw, rh)
             if getattr(self, "_nav_dbg_n", 0) < int(loop.get("nav_debug_max_shots", 8)):
-                # 统一到全局点击诊断入口：颜色/命名/路径规则一致（left=绿色）。
-                if local is not None and scene_rect is not None:
-                    sx, sy = scene_rect[0] + local[0], scene_rect[1] + local[1]
-                else:
-                    sx = sy = None
                 ctx.debug_click_snapshot(
-                    "left", sx, sy,
-                    scene=scene, rect=scene_rect, note=note,
-                    hits=marks, tpl_wh=(tpl.shape[::-1] if tpl is not None else None),
+                    "left", point[0], point[1],
+                    scene=scene, rect=scene_rect, note="S_NAV_region_center",
+                    hits=marks, tpl_wh=tpl_wh,
                 )
                 self._nav_dbg_n = getattr(self, "_nav_dbg_n", 0) + 1
         except Exception as e:
             ctx.log(f"[调试] S_NAV 诊断异常（忽略）：{e}", level="debug")
 
     def _diag_nav_postclick(self, ctx, loop, regions, threshold):
-        """[调试] 点完任务栏条目后，隔 nav_debug_postclick_sec 再截一帧比帧差，判断「点了之后画面
+        """[调试] 点完任务栏区域中心后，隔 nav_debug_postclick_sec 再截一帧比帧差，判断「点了之后画面
         是否在动」（寻路会让角色移动/镜头变化）；并报告是否已出现「进入战斗」。只在调试开关开时执行。"""
         if not self._debug_on(ctx):
             return
@@ -513,25 +569,21 @@ class SecretRealmTask(Task):
         except Exception as e:
             ctx.log(f"[调试] S_NAV 点击后诊断异常（忽略）：{e}", level="debug")
 
-    # ---- [调试] 点击诊断截图：点击秘境条目/补点存一张（共用 nav_debug_max_shots 上限）----
-    def _diag_click(self, ctx, scene, scene_rect, loop, label, hit):
+    # ---- [调试] 点击诊断截图：点击任务栏区域中心/补点存一张（共用 nav_debug_max_shots 上限）----
+    def _diag_click(self, ctx, scene, scene_rect, loop, label, point):
         """保存点击诊断截图（仅 debug_log 开启时），类似 dbg_nav_..._命中 只存一张。
-        共用 nav_debug_max_shots (默认8) 限制总截图数。"""
+        现在点的是任务栏区域中心：没有模板/分数，截图只标点击十字。共用 nav_debug_max_shots 上限。"""
         if not self._debug_on(ctx):
             return
         if getattr(self, "_nav_dbg_n", 0) >= int(loop.get("nav_debug_max_shots", 8)):
             return
-        if scene is None or scene_rect is None or hit is None:
+        if scene is None or scene_rect is None or point is None:
             return
         try:
-            local = (hit[0] - scene_rect[0], hit[1] - scene_rect[1])
-            tpl = self.flags.get("sr_nav")
-            marks = [(local[0], local[1], hit[2])]
-            note = f"{label} score={hit[2]:.3f}"
+            note = "nav_region_reclick" if "补点" in label else "nav_region_click"
             ctx.debug_click_snapshot(
-                "left", hit[0], hit[1],
+                "left", point[0], point[1],
                 scene=scene, rect=scene_rect, note=note,
-                hits=marks, tpl_wh=(tpl.shape[::-1] if tpl is not None else None),
             )
             self._nav_dbg_n = getattr(self, "_nav_dbg_n", 0) + 1
         except Exception as e:
@@ -542,7 +594,71 @@ class SecretRealmTask(Task):
         rec["t_battle"] = time.time()
         self._goto(rec, S_BATTLE)
 
-    # ---- 战斗监控：每访问一次扫一遍——判失败 / 点「进入战斗」续战 / 战满 N 次且非战斗态则结束 ----
+    def _check_clear_by_ocr(self, ctx, rec, loop, regions, cur, scene_rect):
+        """在任务栏区域(nav_region)用 OCR 找「通关」：连续 2 次命中才确认，返回是否该去点「离开」。
+
+        - 只裁剪 nav_region，不扫整窗；复用已抓的 cur，不额外抓屏。
+        - 按 clear_ocr_gap_sec 节流并作为两次确认间隔，中途任一次没认到就重新计数。
+        - 完全替代旧 sr_clear 模板，无需额外标定。
+        """
+        if not ocr_mod.is_available():
+            if not rec.get("clear_ocr_no_dep_logged"):
+                ctx.log("OCR 依赖不可用（rapidocr/onnxruntime）→ 无法用任务栏区域识别「通关」结束判定。",
+                        level="warn")
+                rec["clear_ocr_no_dep_logged"] = True
+            return False
+
+        now = time.time()
+        interval = max(0.2, float(loop.get("clear_ocr_gap_sec", 1.0)))
+        if now - rec.get("t_clear_ocr_check", 0.0) < interval:
+            return False
+        rec["t_clear_ocr_check"] = now
+
+        nav_region = regions.get("nav_region")
+        if not nav_region or cur is None or scene_rect is None:
+            return False
+        nav_rect = ctx.window.region_to_screen_rect(nav_region)
+        if nav_rect is None:
+            return False
+        sh, sw = cur.shape[:2]
+        x0 = max(0, int(nav_rect[0] - scene_rect[0]))
+        y0 = max(0, int(nav_rect[1] - scene_rect[1]))
+        x1 = min(sw, x0 + int(nav_rect[2]))
+        y1 = min(sh, y0 + int(nav_rect[3]))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return False
+        crop = cur[y0:y1, x0:x1]
+
+        try:
+            hit, detail = ocr_mod.contains_text(
+                crop, "通关", min_conf=float(loop.get("clear_ocr_min_conf", 0.8)))
+        except Exception as e:
+            if not rec.get("clear_ocr_error_logged"):
+                ctx.log(f"[OCR] 任务栏通关识别异常（忽略本次）：{e}", level="warn")
+                rec["clear_ocr_error_logged"] = True
+            return False
+
+        if not hit:
+            if rec.get("t_clear_ocr_hit1", 0.0) > 0:
+                ctx.log("[OCR] 任务栏「通关」复核中断（本次未认到），重新计数。", level="debug")
+            rec["t_clear_ocr_hit1"] = 0.0
+            return False
+
+        text, score, _cy = detail
+        first = rec.get("t_clear_ocr_hit1", 0.0)
+        if first <= 0:
+            rec["t_clear_ocr_hit1"] = now
+            ctx.log(f"[OCR] 任务栏识别到「通关」（原文={text!r} 置信={score:.3f}），"
+                    f"{interval:.1f}s 后复核。", level="debug")
+            return False
+        if now - first + 1e-6 < interval:
+            return False
+        ctx.log(f"[OCR] 任务栏连续 2 次识别到「通关」（复核原文={text!r} 置信={score:.3f}）"
+                "→ 判定本轮打完，去点「离开」。", level="hit")
+        rec["t_clear_ocr_hit1"] = 0.0
+        return True
+
+    # ---- 战斗监控：判失败 / OCR判通关 / 单轮超时 / 点「进入战斗」续战 / 战满 N 次且非战斗态则结束 ----
     def _do_battle(self, ctx, rec, loop, regions, threshold):
         scene_rect = self._scene_rect(ctx, regions)
         cur = ctx.window.grab_screen(scene_rect)
@@ -556,11 +672,21 @@ class SecretRealmTask(Task):
             self._goto(rec, S_LEAVE)
             return
 
-        # 1.5) 判定通关（可选 sr_clear）：识别到「通关」标志即判本轮秘境已打完，立刻转去点「离开」。
-        #   放在「进入战斗」续点之前，避免通关结算画面上还残留可点元素时被误续；模板未标(_match_scene 返回 None)则跳过、回退战斗次数判定。
-        clear = self._match_scene(cur, scene_rect, "sr_clear", threshold)
-        if clear is not None:
-            ctx.log(f"识别到「通关」标志（{clear[2]:.3f}）→ 判定本轮秘境已打完，去点「离开」。", level="hit")
+        # 1.5) OCR 判定通关：在 nav_region 认「通关」，连续 2 次命中才确认；放在「进入战斗」续点之前，
+        #   避免通关结算画面上残留可点元素时被误续。未命中则继续走续战/战斗次数判定。
+        if self._check_clear_by_ocr(ctx, rec, loop, regions, cur, scene_rect):
+            self._goto(rec, S_LEAVE)
+            return
+
+        # 1.8) 单轮战斗超时：从 _enter_battle 起算，挂够 battle_timeout_sec 仍未自然结束就切「离开」。
+        #   放在失败/OCR通关之后，让自然结束条件优先；0=不限。
+        try:
+            battle_to = float(loop.get("battle_timeout_sec", 0) or 0)
+        except (TypeError, ValueError):
+            battle_to = 0.0
+        t_battle = rec.get("t_battle", 0.0)
+        if battle_to > 0 and t_battle > 0 and time.time() - t_battle >= battle_to:
+            ctx.log(f"单轮秘境已挂 {battle_to / 60:.1f} 分钟仍未结束 → 强制切「离开」收尾。", level="warn")
             self._goto(rec, S_LEAVE)
             return
 
@@ -721,9 +847,9 @@ class SecretRealmTask(Task):
         """演练：周期性对【每个号】当前屏幕识别各标志，报告命中，便于验证模板/阈值。"""
         keys = [("sr_entry", "活动卡片"), ("join_button", "参加"), ("sr_select", "秘境降妖"),
                 ("sr_dungeon_enter", "选副本-进入"), ("sr_confirm", "确定"),
-                ("sr_continue", "继续挑战"), ("sr_nav", "任务栏秘境条目"),
+                ("sr_continue", "继续挑战"),
                 ("sr_enter_battle", "进入战斗"), ("sr_leave", "离开"),
-                ("sr_fail", "失败"), ("sr_clear", "通关"), ("battle_flag", "战斗")]
+                ("sr_fail", "失败"), ("battle_flag", "战斗")]
         while not ctx.should_stop():
             if deadline and time.time() >= deadline:
                 ctx.log("演练时间上限到，停止。")

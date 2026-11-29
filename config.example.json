@@ -378,11 +378,13 @@
                 "leave_confirm_sec": 15.0,
                 "dungeon_select_wait_sec": 6,
                 "step_timeout_sec": 20,
+                "clear_ocr_min_conf": 0.8,
+                "clear_ocr_gap_sec": 1.0,
                 "nav_debug_cooldown_sec": 5.0,
                 "nav_debug_max_shots": 8,
                 "nav_debug_postclick_sec": 1.0,
                 "nav_debug_postclick_diff": 2.0,
-                "battle_timeout_sec": 1800,
+                "battle_timeout_sec": 3600,
                 "dungeon_enter_box": [
                     0.0,
                     0.5,
@@ -410,7 +412,8 @@
                     200,
                     360,
                     420
-                ]
+                ],
+                "nav_region": null
             },
             "templates": {
                 "sr_entry": "templates/tm_sr_entry.png",
@@ -419,11 +422,9 @@
                 "sr_dungeon_enter": "templates/tm_sr_dungeon_enter.png",
                 "sr_confirm": "templates/tm_sr_confirm.png",
                 "sr_continue": "templates/tm_sr_continue.png",
-                "sr_nav": "templates/tm_sr_nav.png",
                 "sr_enter_battle": "templates/tm_sr_enter_battle.png",
                 "sr_leave": "templates/tm_sr_leave.png",
-                "sr_fail": "templates/tm_sr_fail.png",
-                "sr_victory": "templates/tm_sr_victory.png"
+                "sr_fail": "templates/tm_sr_fail.png"
             }
         },
         "teaming": {

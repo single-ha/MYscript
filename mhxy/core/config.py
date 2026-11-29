@@ -705,8 +705,8 @@ DEFAULT_CONFIG = {
         # ---- 秘境降妖（一次性状态机；游戏自带自动战斗，脚本只导航+监控+关键点击）----
         "secret_realm": {
             "loop": {
-                "time_limit_min": 45,        # 时间上限（分钟）安全网，0=不限；每轮主终止是 失败/离开 或 时长判超时。
-                                             # ⚠ 必须 > battle_timeout_sec/60（单轮上限），否则多开时最后扛住的号永远等不到自己那轮自然结束就被总上限砍掉
+                "time_limit_min": 45,        # 本任务总时间上限（分钟），0=不限；独立跑与日常链都生效，到点先走「离开」收尾。
+                                             # ⚠ 若希望单轮超时先生效，需 > battle_timeout_sec/60（单轮上限）；更小的值会先触发总上限收尾
                 "match_threshold": 0.85,     # 标志模板匹配阈值
                 "battle_rounds": 3,          # 难度关卡战斗次数：累计点「进入战斗」达 N 次、且当前非战斗态即点「离开」收尾
                                              #   （每号只进一次秘境，不再重开活动多轮）
@@ -714,12 +714,14 @@ DEFAULT_CONFIG = {
                 "dialog_timeout_sec": 30,    # 点「参加」后等「秘境降妖」对话框出现的超时
                 "dungeon_select_wait_sec": 6,  # 等「选择副本-进入」出现的短超时；没出现=本次无需选副本，跳过
                 "step_timeout_sec": 20,      # 确定/继续挑战/任务栏寻路/离开 等每步按钮出现的超时（容错继续）
-                "nav_double_gap_sec": 0.3,   # 点任务栏秘境条目后隔多久补点一次（首击常被游戏当聚焦吞掉，和抓鬼同款）
+                "nav_double_gap_sec": 0.3,   # 点任务栏区域中心后隔多久补点一次（首击常被游戏当聚焦吞掉）
+                "clear_ocr_min_conf": 0.8,   # 任务栏区域 OCR 判「通关」的最低置信度（包含匹配）
+                "clear_ocr_gap_sec": 1.0,    # 「通关」连续两次确认的间隔；中途任一次没认到就重新计数
                 "nav_debug_cooldown_sec": 5.0,  # [调试] S_NAV 诊断节流：同一条目最短多久记一次（仅调试开关开时走）
                 "nav_debug_max_shots": 8,       # [调试] S_NAV 诊断截图本次运行上限（仅调试开关开时走）
                 "nav_debug_postclick_sec": 1.0,  # [调试] 点完条目后等多久再截一帧比帧差（判是否真寻路）
                 "nav_debug_postclick_diff": 2.0,  # [调试] 帧差≥此值=画面在动（疑似已寻路）
-                "battle_timeout_sec": 1800,  # 单轮秘境「超时判定」时长：挂够这么久仍没结束就视为超时、点离开（按真实关卡时限调）
+                "battle_timeout_sec": 3600,  # 单轮秘境「超时判定」时长：挂够这么久仍没结束就视为超时、点离开（按真实关卡时限调）
                 "dungeon_enter_box": [0.0, 0.5, 0.55, 1.0],  # 「进入」按钮限定的左下角比例框 [x0,y0,x1,y1]（0~1）
                                              #   同款「进入」靠位置区分：只在 scene 这个左下角比例框里找
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
@@ -737,7 +739,8 @@ DEFAULT_CONFIG = {
             },
             "regions": {                 # 相对游戏窗口 [x,y,w,h]，标定向导写入
                 "scene": None,           # 主识别区（整窗或大半屏，所有 flag 都在这里找）
-                "activity_list": None    # 活动列表区域（滚轮在此找秘境降妖卡片）
+                "activity_list": None,   # 活动列表区域（滚轮在此找秘境降妖卡片）
+                "nav_region": None       # 任务栏区域（点中心寻路到NPC；必标，原 sr_nav 模板标定已删除）
             },
             "templates": {               # 状态标志模板路径（标定向导裁图写入，tm_ 前缀）
                 "sr_entry": None,            # 活动列表里要点「参加」的那张卡片
@@ -746,11 +749,11 @@ DEFAULT_CONFIG = {
                 "sr_dungeon_enter": None,    # 「选择副本」界面左下角的「进入」按钮（可选）
                 "sr_confirm": None,          # 「确定」按钮
                 "sr_continue": None,         # 「继续挑战」按钮
-                "sr_nav": None,               # 右侧任务栏的秘境任务条目（点它自动寻路到NPC才开始战斗；没有「挑战」按钮）
+                # 右侧任务栏已改为区域标定 nav_region，运行直接点其中心；不再用 sr_nav 模板
                 "sr_enter_battle": None,     # 难度关卡的「进入战斗」按钮（监控期一出现就点）
                 "sr_leave": None,            # 「离开」按钮（失败/超时/结束后点它退出秘境）
-                "sr_fail": None,             # 「失败」标志（可选，判定该退出）
-                "sr_clear": None             # 「通关」标志（可选）：识别到即判本轮秘境打完、去点离开；未标则只靠战满N次+非战斗态判定
+                "sr_fail": None              # 「失败」标志（可选，判定该退出）
+                # 通关已改由 nav_region 的 OCR 识别「通关」，sr_clear 模板标定已删除
             }
         },
 
@@ -1207,6 +1210,8 @@ def load_config():
         save_config(cfg)
     if _migrate_sr_rounds_and_victory(cfg):
         save_config(cfg)
+    if _migrate_sr_nav_template_to_region(cfg):
+        save_config(cfg)
     if _migrate_zhuagui_battle_gap(cfg):
         save_config(cfg)
     if _migrate_guaguale_speed(cfg):
@@ -1349,7 +1354,8 @@ def _migrate_sr_rounds_and_victory(cfg):
     """一次性迁移（秘境降妖）：
     · loop.max_runs → battle_rounds（含义由「重开活动轮数」改为「难度关卡战斗次数」；
       旧值若为历史默认 1 则改用新默认 3，其余保留原值）；删旧键 max_runs。
-    · 删除已废弃的通关/胜利标定 sr_victory（及遗留键 sr_challenge/sr_battle），并删掉其模板图。
+    · 删除已废弃的通关/胜利标定 sr_victory（及遗留键 sr_challenge/sr_battle、sr_clear），并删掉其模板图；
+      通关现由 nav_region 的 OCR 判定，sr_clear 模板标定已删除。
     返回是否改动。"""
     tc = (cfg.get("tasks") or {}).get("secret_realm")
     if not isinstance(tc, dict):
@@ -1367,26 +1373,63 @@ def _migrate_sr_rounds_and_victory(cfg):
         changed = True
     tpl = tc.get("templates")
     if isinstance(tpl, dict):
-        for k in ("sr_victory", "sr_challenge", "sr_battle"):
+        for k in ("sr_victory", "sr_challenge", "sr_battle", "sr_clear"):
             if k not in tpl:
                 continue
             rel = tpl.pop(k)
             changed = True
-            if k == "sr_victory" and rel:
+            if rel:
                 norm = str(rel).replace("\\", "/")
-                # 只删本任务自己的模板图（tm_sr_*），避免误删共享
-                if norm.startswith("templates/tm_sr_"):
+                # 只删本任务自己的通关类模板图，避免误删共享/其它标志
+                if norm.startswith("templates/tm_sr_") and ("victory" in norm or "clear" in norm):
                     try:
                         (PROJECT_ROOT / norm).unlink()
                     except OSError:
                         pass
-    # 兜底：固定路径的 sr_victory 图（若存在）
-    try:
-        p = PROJECT_ROOT / "templates/tm_sr_victory.png"
-        if p.exists():
-            p.unlink()
-    except OSError:
-        pass
+    # 兜底：固定路径的旧通关图（若存在）
+    for name in ("tm_sr_victory.png", "tm_sr_clear.png"):
+        try:
+            p = PROJECT_ROOT / "templates" / name
+            if p.exists():
+                p.unlink()
+        except OSError:
+            pass
+    return changed
+
+
+def _migrate_sr_nav_template_to_region(cfg):
+    """一次性迁移（秘境降妖）：右侧任务栏由 sr_nav 模板点击改为 nav_region 区域中心点击。
+    删掉旧 sr_nav 指针及其模板图（best-effort）；区域无法从模板反推，留空由用户在标定向导重标。
+    返回是否改动。"""
+    tc = (cfg.get("tasks") or {}).get("secret_realm")
+    if not isinstance(tc, dict):
+        return False
+    changed = False
+    tpl = tc.get("templates")
+    if isinstance(tpl, dict) and "sr_nav" in tpl:
+        rel = tpl.pop("sr_nav")
+        changed = True
+        # 只删本任务自己的旧模板图，避免误删共享/其它任务图。
+        paths = []
+        if rel:
+            norm = str(rel).replace("\\", "/")
+            if norm.startswith("templates/tm_sr_nav"):
+                paths.append(PROJECT_ROOT / norm)
+        paths.append(PROJECT_ROOT / "templates/tm_sr_nav.png")
+        for p in paths:
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+    regions = tc.get("regions")
+    if not isinstance(regions, dict):
+        regions = {}
+        tc["regions"] = regions
+        changed = True
+    if "nav_region" not in regions:
+        regions["nav_region"] = None
+        changed = True
     return changed
 
 
