@@ -547,9 +547,26 @@ def resolve_targets(title_substr, offset, targets):
     targets["multi"] = len(sel) > 1
     return sel
 
+def _root_hwnd_at_point(x, y):
+    """屏幕坐标 (x,y) 处 Z 序最靠前窗口的【顶层】句柄；取不到返回 0。
+
+    WindowFromPoint 返回的可能是子窗口/控件句柄，用 GetAncestor(GA_ROOT) 归到顶层窗口，
+    再和游戏窗口句柄比对。多开 2×2 排布时同列上下窗口有大片重叠，只做「点是否落在矩形内」
+    会把被压在下面的窗口也当成候选——必须按真实 Z 序取最前面那个（标定时框的就是看得见的号）。"""
+    try:
+        hw = _user32.WindowFromPoint(ctypes.wintypes.POINT(int(x), int(y)))
+        if not hw:
+            return 0
+        root = _user32.GetAncestor(hw, GA_ROOT)
+        return int(root or hw)
+    except Exception:
+        return 0
+
+
 def window_at_point(title_substr, offset, x, y):
-    """返回屏幕坐标 (x,y) 落在其内的游戏窗口（标定时按「框在哪个号上」定位参照窗口，不必激活）。
-    多个窗口重叠都含该点时，优先当前前台窗口，否则取面积最小（最贴合）的那个。找不到返回 None。"""
+    """返回屏幕坐标 (x,y) 落在其内、且 Z 序最靠前的游戏窗口（标定时按「框在哪个号上」定位参照窗口，
+    不必激活）。多个窗口重叠都含该点时：先按 WindowFromPoint 的真实 Z 序取最前面那个；
+    取不到（如点落在子控件/句柄异常）再退回「当前前台窗口 → 面积最小」的旧逻辑。找不到返回 None。"""
     cands = []
     for w in locate_all(title_substr, offset):
         r = w.rect()
@@ -557,6 +574,18 @@ def window_at_point(title_substr, offset, x, y):
             cands.append((w, r))
     if not cands:
         return None
+
+    # ① 首选：该点真实最靠前的顶层窗口就是某个候选游戏窗口 → 它就是用户框选的号。
+    top_hwnd = _root_hwnd_at_point(x, y)
+    if top_hwnd:
+        for w, _r in cands:
+            try:
+                if int(w._win._hWnd) == top_hwnd:
+                    return w
+            except Exception:
+                pass
+
+    # ② 兜底：前台窗口优先，再退回面积最小（最贴合）。保留旧行为，避免句柄拿不到时直接失败。
     try:
         fg = int(_user32.GetForegroundWindow() or 0)
     except Exception:
