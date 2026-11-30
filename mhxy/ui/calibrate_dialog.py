@@ -363,7 +363,7 @@ class CalibrateDialog(ctk.CTkToplevel):
                 row=0, column=0, columnspan=3, sticky="w", padx=16, pady=(14, 6))
             has_shared = any(it[0] in SHARED_REGION_KEYS for it in regions)
             has_tuoying_region = any(it[0] == "tuoying_area" for it in regions)
-            rhint_text = "这些只是记录屏幕上一块位置（坐标），本身没有图片，标好显示「● 已框选」即可。"
+            rhint_text = "这些只是记录屏幕上一块位置（坐标），本身没有图片；标好会显示「● 已框选」和具体坐标 [x,y,w,h]。"
             if has_shared:
                 rhint_text += "「活动列表区域 / 背包列表区域」是所有任务【共用】的区域：在这里标一次，宝图/运镖/秘境/奇缘/抓鬼/刷副本等各任务自动通用。"
             if has_tuoying_region:
@@ -428,6 +428,9 @@ class CalibrateDialog(ctk.CTkToplevel):
         txt.grid(row=0, column=0, sticky="w", padx=12, pady=8)
         ctk.CTkLabel(txt, text=name, font=self.fonts["body_b"], text_color=T.TEXT).pack(anchor="w")
         ctk.CTkLabel(txt, text=desc, font=self.fonts["small"], text_color=T.TEXT_DIM).pack(anchor="w")
+        # 已框选时显示具体坐标 [x,y,w,h]（相对游戏窗口左上角），方便核对落点是否正确
+        coord = ctk.CTkLabel(txt, text="", font=(T.MONO_FAMILY, 11), text_color=T.ACCENT)
+        coord.pack(anchor="w", pady=(2, 0))
         status = ctk.CTkLabel(row, text="", font=self.fonts["small"], width=90)
         status.grid(row=0, column=1, padx=6)
         # 可整窗的大检测区：多给一个「用整窗」按钮（把该区清空＝整窗检测）
@@ -440,7 +443,7 @@ class CalibrateDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="框选", font=self.fonts["body"], width=72, height=30,
                       corner_radius=T.RADIUS_SM, fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, text_color=T.ON_ACCENT,
                       command=command).grid(row=0, column=3, padx=(6, 12))
-        store[key] = status
+        store[key] = {"status": status, "coord": coord}
 
     def _use_full_window(self, key, name):
         """把某个可整窗的大检测区清空 → 运行时用整个窗口当检测区。"""
@@ -632,13 +635,23 @@ class CalibrateDialog(ctk.CTkToplevel):
         regions = dict(self.tc.get("regions", {}) or {})
         shared = self._shared_tc().get("regions", {}) or {}
         regions.update({k: v for k, v in shared.items() if v})
-        for key, status in self.region_rows.items():
-            if regions.get(key):
+        for key, widgets in self.region_rows.items():
+            status, coord = widgets["status"], widgets["coord"]
+            reg = regions.get(key)
+            if reg:
                 status.configure(text="● 已框选", text_color=T.SUCCESS)
-            elif key in self._full_window_keys:
-                status.configure(text="○ 整窗(默认)", text_color=T.TEXT_DIM)
+                # 显示 [x, y, w, h]（窗口内相对坐标），整数化避免长浮点
+                try:
+                    xywh = [int(round(float(v))) for v in reg[:4]]
+                except (TypeError, ValueError):
+                    xywh = list(reg)[:4]
+                coord.configure(text=f"[x,y,w,h] = {xywh}")
             else:
-                status.configure(text="○ 未标定", text_color=T.TEXT_DIM)
+                coord.configure(text="")
+                if key in self._full_window_keys:
+                    status.configure(text="○ 整窗(默认)", text_color=T.TEXT_DIM)
+                else:
+                    status.configure(text="○ 未标定", text_color=T.TEXT_DIM)
         self._render_templates()
         self._render_watchlist()
 
