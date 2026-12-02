@@ -527,6 +527,9 @@
             "accounts": [
                 0
             ],
+            "loop": {
+                "first_client_ready_sec": 180
+            },
             "regions": {
                 "account_list": null,
                 "char_list": null

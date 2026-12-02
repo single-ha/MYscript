@@ -225,18 +225,23 @@ class LoginTask(Task):
                      "（建议先在「工具→窗口归一化」里设基准尺寸，模板/区域坐标是按它标定的）。", level="warn")
 
         step_t = float(loop.get("step_timeout_sec", 30))
+        cold_t = float(loop.get("first_client_ready_sec", 180))
+        first_step_t = max(step_t, cold_t) if arr_index == 0 else step_t
         poll = float(loop.get("poll_sec", 0.3))
         settle = float(loop.get("settle_sec", 0.6))
 
-        def _step(key, extra=False):
+        def _step(key, extra=False, timeout=None):
             label = LOGIN_FLOW_TPL_LABELS[key]
-            if not self._wait_click(wctx, flags.get(key), label, threshold,
-                                    max(step_t, 60.0) if extra else step_t, poll, settle):
+            limit = timeout if timeout is not None else (max(step_t, 60.0) if extra else step_t)
+            if not self._wait_click(wctx, flags.get(key), label, threshold, limit, poll, settle):
                 wctx.log(f"{label}一直没出现/点不到，{name} 跳过。", level="warn")
                 return False
             return True
 
-        if not _step("switch_account"):
+        # 首个号是冷启动：客户端窗口出现后可能还在「获取更新信息 / 解压并打包动态资源 / 重载资源」，
+        # 登录界面要几十秒才出来。这里单独给 first_client_ready_sec 的预算，避免 30s 单步超时误杀；
+        # 后续号资源已就绪，仍按 step_timeout_sec，真失败时能快速跳过。
+        if not _step("switch_account", timeout=first_step_t):
             return False
         if not self._pick_account(wctx, name, acc_tpl, threshold, loop, list_region):
             wctx.log(f"账号列表里翻完整段也没认出 {name} 的账号卡片（该账号的图错了/卡片样子变了），"
@@ -260,6 +265,12 @@ class LoginTask(Task):
     # ------------------------------------------------------------------
     # 各步小工具
     # ------------------------------------------------------------------
+    def _diag_task(self, ctx):
+        """识别留证用的任务名：登录是多个号共用一个任务名，带上账号名，
+        避免后一个号命中同一模板时把前一个号的失败证据作废（延迟留证按 (任务,模板) 归并）。"""
+        label = getattr(ctx, "label", None)
+        return f"{self.name}-{label}" if label else self.name
+
     def _wait_click(self, ctx, tpl, label, threshold, timeout, poll, settle):
         """盯一个模板：出现即先确保前台再拟人点它，点完等落定返回 True；超时/被停返回 False。
 
@@ -267,12 +278,13 @@ class LoginTask(Task):
         宁可不点、等下一轮，绝不盲点。"""
         if tpl is None:
             return False
+        task_name = self._diag_task(ctx)
         end = time.time() + max(0.5, timeout)
         while not ctx.should_stop() and time.time() < end:
             rect = ctx.window.rect()
             scene = ctx.window.grab_screen(rect) if rect is not None else None
             if scene is not None:
-                m = vision.match(scene, tpl, threshold, template_name=label, task_name=self.name, window_rect=rect, diagnose_on_miss=True)
+                m = vision.match(scene, tpl, threshold, template_name=label, task_name=task_name, window_rect=rect, diagnose_on_miss=True)
                 if m is not None:
                     x, y = rect[0] + m[0], rect[1] + m[1]
                     if ctx.window.is_foreground() or ctx.window.activate():
@@ -289,11 +301,12 @@ class LoginTask(Task):
         """只等不点：timeout 内轮询抓图，模板出现返回 True（超时/被停返回 False）。"""
         if tpl is None:
             return False
+        task_name = self._diag_task(ctx)
         end = time.time() + max(0.3, timeout)
         while not ctx.should_stop() and time.time() < end:
             rect = ctx.window.rect()
             scene = ctx.window.grab_screen(rect) if rect is not None else None
-            if scene is not None and vision.match(scene, tpl, threshold, template_name=label, task_name=self.name, window_rect=rect, diagnose_on_miss=True) is not None:
+            if scene is not None and vision.match(scene, tpl, threshold, template_name=label, task_name=task_name, window_rect=rect, diagnose_on_miss=True) is not None:
                 return True
             self._interruptible_sleep(ctx, poll)
         return False
@@ -369,7 +382,9 @@ class LoginTask(Task):
         def probe(scene, rect):
             if scene is None:
                 return scan.SCROLL, None
-            m = vision.match(scene, tpl, threshold, template_name=card_kind, task_name=self.name, window_rect=rect)
+            m = vision.match(scene, tpl, threshold, template_name=card_kind,
+                             task_name=self._diag_task(ctx), window_rect=rect,
+                             diagnose_on_miss=True)
             if m is None:
                 s, _ = vision.best_score(scene, tpl)   # 没到阈值时记最高分（诊断用，判断是「图不对」还是「阈值太高」）
                 if s > best[0]:

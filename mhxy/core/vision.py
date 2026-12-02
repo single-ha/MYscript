@@ -161,6 +161,13 @@ def _diag_ascii(value):
     return str(value).encode("unicode_escape").decode("ascii")
 
 
+def _safe_fname(value):
+    """把任务/模板名转成 Windows 合法文件名片段（账号名可能带 : * ? 等字符）。"""
+    bad = '<>:"/\\|?*'
+    out = "".join("_" if (c in bad or ord(c) < 32) else c for c in str(value))
+    return out.strip() or "unknown"
+
+
 def _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rect, max_val,
                       best_loc=None, tpl_wh=None):
     """纯落盘：把一帧诊断图 + 图内信息条 + 最高分区域红框写进 captures/YYYY-MM-DD/。
@@ -176,8 +183,8 @@ def _write_diagnostic(scene_bgr, template_name, task_name, threshold, window_rec
         now = datetime.datetime.now()
         day = now.strftime("%Y-%m-%d")
         ts = now.strftime("%H%M%S_%f")[:-3]
-        safe_template = template_name.replace("/", "_").replace("\\", "_")
-        safe_task = task_name.replace("/", "_").replace("\\", "_")
+        safe_template = _safe_fname(template_name)
+        safe_task = _safe_fname(task_name)
         fname = f"match_fail_{safe_task}_{safe_template}_{day}_{ts}.png"
         fpath = str(CAPTURES_DIR / day / fname)
         os.makedirs(os.path.dirname(fpath), exist_ok=True)
