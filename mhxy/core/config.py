@@ -851,6 +851,8 @@ DEFAULT_CONFIG = {
                                              #   battle_recover_max 次）。判「是否在战斗中」用公共标定
                                              #   battle_flag（tasks.shared），未标则不补点、退回只等 gg_next
                 "battle_recover_max": 3,     # 进战超时后补点小闹钟的次数上限，连续超限即中止本轮
+                "supplement_check_delay_sec": 0.8,  # 一场战斗结束（battle_flag 消失）后等这么久再轮询各号
+                                             #   检查「补充双倍点/补充红蓝」弹窗，避开战斗标志抖动误判
                 "round_timeout_sec": 3600,   # 本轮打完上限：等「是否继续」弹窗的「确定」(gg_next) 出现，挂 60min
                                              #   视为一场战斗永远没打完的异常，中止（兜底看门狗）
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
@@ -873,6 +875,10 @@ DEFAULT_CONFIG = {
                 "gg_entry": None,            # 活动列表里「抓鬼」那张卡片
                 # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS），旧 gg_join 自动迁移
                 "gg_claim": None,            # 寻路到任务 NPC 后「领取抓鬼任务」按钮（每轮点它领当前轮）
+                "gg_continue_popup": None,   # 「是否继续」弹窗标识（每轮战斗全打完弹出）：认出即判本轮结束，
+                                             #   再决定点「确定」开下一轮 / 点「取消」收尾（抓鬼私有标定）
+                "double_point_popup": None,  # 「补充双倍点」弹窗标识（可选·抓鬼私有）：认出后点公共「确定」(gg_next)；
+                                             #   战斗间隙/脱战后轮询各号检查（不能只凭 gg_next 触发，它也是「是否继续」的确定）
                 "clock": None,              # 小闹钟(寻路)：任务栏那个图标，点任务条目等价点它寻路；现由「任务配置」页
                                             #   公共标定注入（tasks.shared，见 SHARED_TPL_KEYS），此键仅兼容旧配置读取
                 # gg_next（确定按钮）/ gg_cancel（提醒弹窗取消）已迁「任务配置」页「全局共享标定」卡

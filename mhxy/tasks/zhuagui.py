@@ -12,6 +12,14 @@
      「是否继续」弹窗改点「取消」（gg_finish_cancel）结束抓鬼任务，不再点「确定」→ 结束。
    （收尾轮数可调：loop.finish_cancel_rounds=None/空=跑满后点取消；正整数=提前到这轮结束后点；0=不点取消保持旧行为。）
 
+「是否继续」弹窗用抓鬼页标定的【弹窗标识】gg_continue_popup 判定本轮结束（必标）；认出后按轮数决定
+点「确定」开始下一轮 / 点「取消」收尾。极端情况下未标该标识（旧配置/绕过 preflight）则退回以公共
+「确定」按钮 gg_next 出现判本轮结束，但会排除「补充双倍点」弹窗的确定按钮。
+
+脱战后补充（user 2026-12-03）：每场战斗结束（battle_flag 消失）后轮询【所有号】的窗口一次：
+  · 「补充双倍点」弹窗（抓鬼页私有标定 double_point_popup）→ 点公共「确定」(gg_next)；
+  · 「补充红/蓝」弹窗 → 走 base._handle_hpmp_purchase 的补充流程（确定→购买→关商城→开背包双击药水→关背包）。
+
 一轮领一次任务可能【连打 n 场战斗，全部打完才弹一次「是否继续」】。故一轮内的推进靠两层超时：
   · loop.battle_timeout_sec（默认 10s）= **每场战斗之间**的等待：点完小闹钟(首轮)或上一场打完(后续)
     到【进入下一场】的上限。超时还没见到战斗画面 → 补点任务栏小闹钟重新寻路，连点两次防首击被吞
@@ -26,7 +34,8 @@
   skip_team=False（默认）→ 先复用 core.teaming.TeamFormation 组队，再由队长跑循环；
   skip_team=True（已组队）→ 跳过组队、直接由队长跑（此时只需队长那个号能定位）。
 
-队伍里只有队长操作：队员被传送 + 自动战斗，全程不点。故组队成功后是【队长单角色线性循环】，
+队伍里队长负责推进流程；队员平时不点，但【脱战后会逐个切前台】检查并处理「补充双倍点/补充红蓝」
+弹窗（见 _poll_supplements_all），处理完把队长切回前台继续。故组队成功后仍是【队长单角色线性循环】，
 不需要多开轮转（轮转是给「各号各跑同一状态机」的任务用的）。
 
 任务始终实跑（无演练模式）：组队+抓鬼流程真打；组队可用「已组队」跳过。
@@ -37,7 +46,8 @@ import time
 from ..core import scan
 from ..core import vision
 from ..core import window as win_mod
-from ..core.config import CAPTURES_DIR
+from ..core.config import (CAPTURES_DIR,
+                           GG_NEXT_TPL_KEY, HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY)
 from ..core.teaming import (TeamFormation, TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES)
 from ..ui import ui_state
 from .base import Task, register
@@ -48,7 +58,10 @@ from .base import Task, register
 # gg_next（确定按钮）/ gg_cancel（提醒弹窗取消）/ join_button（参加按钮）同样已迁公共标定（tasks.shared，
 # 见 SHARED_TPL_KEYS），仍由 task_config 注入，故下面照读不误；旧值由对应一次性迁移搬到 shared。
 _FLAG_KEYS = ["gg_entry", "gg_claim", "clock", "gg_next", "gg_cancel", "gg_finish_cancel",
-              "battle_flag", "join_button"]   # battle_flag=公共标定(可选)：判「是否已进战」用，见文件头两层超时
+              "gg_continue_popup", "double_point_popup", "battle_flag", "join_button"]
+# battle_flag=公共标定(可选)：判「是否已进战」用，见文件头两层超时。
+# gg_continue_popup=抓鬼页私有(必标)：认「是否继续」弹窗标识判定本轮结束；绕过 preflight 未标时退回以 gg_next 出现为信号。
+# double_point_popup=抓鬼页私有(可选)：认「补充双倍点」弹窗，认出后点公共 gg_next 确定。
 
 # 完整循环是没有「进入战斗」按钮的：领完自动寻路到鬼就【自己进战斗】，打完弹「领下一轮」。
 
@@ -69,6 +82,8 @@ class ZhuaguiTask(Task):
             ("gg_entry", "活动卡片入口", "活动列表里「抓鬼」那张卡片，框图标+文字、要独特"),
             # 「参加」按钮已统一到「任务配置」页「全局共享标定」卡（join_button），这里不再单列，旧 gg_join 自动迁移
             ("gg_claim", "领取抓鬼任务按钮", "自动寻路到任务 NPC 后对话框里那个「领取抓鬼任务」按钮；每轮都要点它领当前轮任务（第 1 轮与点「确定」寻路回 NPC 后都点）"),
+            ("gg_continue_popup", "是否继续弹窗标识", "每轮战斗全部打完后弹出的「是否继续」提示框上独有的一块画面元素（标题/图标等，一小块即可，不要框「确定」按钮本身）。识别到它即判定本轮结束，再按轮数决定点「确定」开始下一轮或点「取消」结束抓鬼。"),
+            ("double_point_popup", "补充双倍点弹窗标识", "(可选)战斗间隙/脱战后游戏弹出的「补充双倍点」提示框上独有的一块画面元素（标题/图标等，一小块即可）。认出它会点公共「确定」(gg_next) 关掉继续；脱战后还会轮询所有号的窗口各检查一遍。不能只凭通用「确定」触发（它也是「是否继续」的按钮），故需这个专属标识。", True),
             # 取任务条目寻路的图标（曾叫 gg_nav）= 任务栏「小闹钟」，已迁「任务配置」页「全局共享标定」卡统一标定，
             # 这里不再单独标（见 tasks/shared + SHARED_TPL_KEYS + CLOCK_TPL_KEY）。
             # gg_next（确定按钮）/ gg_cancel（提醒弹窗取消）也已迁「任务配置」页「全局共享标定」卡
@@ -114,8 +129,8 @@ class ZhuaguiTask(Task):
             problems.append("『活动列表区域』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
         templates = tc.get("templates", {})
         # gg_next（确定按钮）已迁公共标定，其就绪检查走 TASK_SHARED_TPL_REQ
-        # （ui 卡片 shared_template_hint），不再列入本任务私有必需模板；这里只校验仍归抓鬼私有的三项。
-        for tk in ["gg_entry", "gg_claim", "gg_finish_cancel"]:
+        # （ui 卡片 shared_template_hint），不再列入本任务私有必需模板；这里只校验仍归抓鬼私有的模板。
+        for tk in ["gg_entry", "gg_claim", "gg_continue_popup", "gg_finish_cancel"]:
             p = templates.get(tk)
             if not p or vision.load_template(p) is None:
                 problems.append(f"抓鬼模板『{tk}』缺失或加载失败 —— 请在本页「标定」里框选裁图")
@@ -216,14 +231,15 @@ class ZhuaguiTask(Task):
 
         # —— 第二步：队长跑抓鬼循环（N 轮）——
         self._interruptible_sleep(ctx, self._jitter(0.8, ctx))
-        self._run_rounds(cap_child, loop, regions, threshold)
+        self._run_rounds(cap_child, assignments, loop, regions, threshold)
         # 跑完解散已迁至「日常」页集中控制（见 daily._disband_after_multi），抓鬼跑完不再自动解散。
 
     # ------------------------------------------------------------------
     # 队长抓鬼循环（线性、阻塞式；每轮= 领任务 → 连打 n 场战斗 → 领下一轮/收尾）
     # ------------------------------------------------------------------
-    def _run_rounds(self, ctx, loop, regions, threshold):
+    def _run_rounds(self, ctx, assignments, loop, regions, threshold):
         self._focus(ctx)
+        wctxs = [w for w, _role in assignments]   # 队长+队员：脱战后逐号检查补充弹窗用
         npc_to = loop.get("npc_dialog_sec", 60)     # 等「领取抓鬼任务」对话框（寻路到任务 NPC 耗时）
         step_to = loop.get("step_timeout_sec", 30)  # 通用按钮超时
         # 两层超时（见文件头）：battle_gap_to=每场战斗之间的等待（超时补点小闹钟）；
@@ -233,22 +249,18 @@ class ZhuaguiTask(Task):
         if self.flags.get("battle_flag") is None:
             ctx.log("未标定「战斗界面标志」（「任务配置」页「全局共享标定」卡，可选）：抓鬼将只等"
                     "「是否继续」结束本轮，进战超时不会补点小闹钟。", level="warn")
+        if self.flags.get("gg_continue_popup") is None:
+            ctx.log("未标定「是否继续弹窗标识」（抓鬼页）：本次退回以公共「确定按钮」出现判定本轮结束，"
+                    "建议补标以免与「补充双倍点」的确定按钮混淆。", level="warn")
 
         # 前缀：开活动 → 参加 → 角色寻路到任务 NPC（第 1 轮入口）
         if not self._open_and_join(ctx, loop, regions, threshold):
             return
 
-        need_continue = False   # 第 1 轮直接领任务；打完第 1 轮后，每轮开头先点「确定」寻路回任务 NPC
         cancel_rounds = self._cancel_rounds(loop)   # 收尾轮数：>0 时本轮战斗打完不点「确定」，改点「取消」结束；0=不点取消
         for round_no in range(1, self.max_rounds + 1):
             if ctx.should_stop():
                 return
-
-            if need_continue:
-                # 上一轮战斗打完 → 弹「是否继续」→ 点「确定」自动寻路到任务 NPC
-                if not self._click_when(ctx, "gg_next", "确定（是否继续）", regions, threshold, step_to):
-                    ctx.log(f"等「确定」超时（第 {round_no} 轮开头弹窗），中止。", level="error")
-                    return
 
             # 寻路到任务 NPC 后：等「领取抓鬼任务」出现并点它；
             # 点完【可能弹提醒弹窗】（概率出现）→ 先点「取消」关掉再继续，否则挡着点不到任务条目。
@@ -268,21 +280,30 @@ class ZhuaguiTask(Task):
 
             # 抓鬼没有「进入战斗」按钮：寻路到鬼自动进战 → 一轮里可能连打 n 场，
             # 全部打完才弹「是否继续」（本轮的结束标志）。
-            ok, why = self._wait_round_end(ctx, loop, regions, threshold,
+            ok, why = self._wait_round_end(ctx, wctxs, loop, regions, threshold,
                                            battle_gap_to, round_to, round_no)
             if not ok:
                 if why:   # why=None = 收到停止信号，不打错误日志
                     ctx.log(f"第 {round_no} 轮战斗异常（{why}），中止。", level="error")
                 return
             ctx.log(f"★ 第 {round_no}/{self.max_rounds} 轮抓鬼完成。★", level="hit")
-            # 收尾：完成设定轮数后不点「确定」，改点「是否继续」弹窗的「取消」结束抓鬼任务
+
+            # 认出「是否继续」弹窗 = 本轮结束。按轮数决定：
+            #   · 已到收尾轮 → 点「取消」结束抓鬼任务；
+            #   · 还有下一轮 → 点「确定」自动寻路回任务 NPC，开始新一轮；
+            #   · finish_cancel_rounds=0（旧行为）→ 跑满直接结束，不点「取消」。
             if cancel_rounds > 0 and round_no >= cancel_rounds:
                 if self._click_finish_cancel(ctx, loop, regions, threshold):
                     ctx.log(f"已跑满 {round_no} 轮抓鬼，点「取消」结束任务。", level="hit")
                 else:
                     ctx.log("收尾「取消」未识别到（弹窗可能已自动关闭），直接结束。", level="warn")
                 return
-            need_continue = True
+            if round_no >= self.max_rounds:
+                break
+            if not self._click_when(ctx, "gg_next", "确定（是否继续·开始下一轮）",
+                                    regions, threshold, step_to):
+                ctx.log(f"等「确定」超时（第 {round_no} 轮结束弹窗），中止。", level="error")
+                return
 
         ctx.log(f"已跑满 {self.max_rounds} 轮抓鬼，流程结束。", level="hit")
 
@@ -328,22 +349,29 @@ class ZhuaguiTask(Task):
             self._interruptible_sleep(ctx, self._jitter(0.25, ctx))
         return True
 
-    # ---- 等本轮结束：一轮可能连打 n 场，全部打完才弹一次「是否继续」(gg_next=点「确定」) ----
-    def _wait_round_end(self, ctx, loop, regions, threshold, battle_gap_to, round_to, round_no):
+    # ---- 等本轮结束：一轮可能连打 n 场，全部打完才弹一次「是否继续」 ----
+    def _wait_round_end(self, ctx, wctxs, loop, regions, threshold, battle_gap_to, round_to, round_no):
         """等第 round_no 轮打完（返回 (ok, why)：why=None=成功/已停止，非 None=中止原因，由调用方打 error）。
+
+        本轮结束信号：优先认抓鬼页标定的「是否继续」弹窗标识 gg_continue_popup；未标则退回旧行为
+        （公共「确定」按钮 gg_next 出现即本轮结束）。
 
         两层超时（见文件头）：
           · 每场战斗之间（点完小闹钟 / 上一场打完 → 进入下一场）超过 battle_gap_to 秒还没进战
             → 补点任务栏小闹钟重新寻路，连续超 battle_recover_max 次仍进不了战 = 中止。
             「是否在战斗中」用公共标定的 battle_flag 判（ui_state.is_present）；未标定则整段判据
-            退化为旧版（只等 gg_next，不补点）。
-          · 整轮 round_to 秒还没见到 gg_next = 打不完的看门狗，中止。
-        全程勤查 should_stop；被抓图失败（cur=None）不判进战、只计时继续等。
+            退化为旧版（只等结束信号，不补点）。
+          · 整轮 round_to 秒还没见到结束信号 = 打不完的看门狗，中止。
+
+        脱战后补充（user 2026-12-03）：每场战斗结束（battle_flag 消失）后稍等一拍，轮询【所有号】的
+        窗口检查「补充双倍点」与「补充红/蓝」弹窗并处理；若本场还没轮询过就等到了「是否继续」，
+        也先补一次再返回。全程勤查 should_stop；被抓图失败（cur=None）不判进战、只计时继续等。
         """
         recover_max = max(1, int(loop.get("battle_recover_max", 3)))
         double_gap = float(loop.get("nav_double_gap_sec", 0.3))
+        supplement_settle = max(0.0, float(loop.get("supplement_check_delay_sec", 0.8)))
         # 可选标定：没标 battle_flag 就无从判「是否在战斗中」→ 整段「战斗间超时→补点」不启用，
-        # 退回旧版行为（只等 gg_next 出现，不补点小闹钟）。
+        # 退回旧版行为（只等结束信号，不补点小闹钟）。
         track_battle = self.flags.get("battle_flag") is not None
         round_deadline = time.time() + round_to
         round_start = time.time()
@@ -352,15 +380,26 @@ class ZhuaguiTask(Task):
         recover = 0                      # 已补点小闹钟次数
         battles = 0                      # 本轮已见到几场战斗（进战次数）
         last_diag = 0.0
+        supplements_checked = False      # 本轮还没做过补充检查；进战会重置，脱战/轮结束时各查一次
+        left_battle_at = None            # 本场战斗刚结束的时刻（延迟一小拍再轮询，避开标志抖动）
 
         while not ctx.should_stop():
             scene_rect = self._scene_rect(ctx, regions)
             cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
             now = time.time()
 
-            # 本轮结束标志：n 场全打完 → 「是否继续」弹出
-            if self._match_scene(cur, scene_rect, "gg_next", threshold) is not None:
+            # 本轮结束标志：n 场全打完 → 「是否继续」弹出（优先认专属弹窗标识）
+            if self._round_end_present(ctx, cur, scene_rect, threshold):
+                if not supplements_checked:
+                    self._poll_supplements_all(ctx, wctxs, loop, threshold)
+                    if ctx.should_stop():
+                        return False, None
+                    self._captain_to_front(ctx)
                 return True, None
+
+            # 整轮看门狗：放在各「continue」分支之前，避免补充弹窗反复出现时绕过超时
+            if now > round_deadline:
+                return False, f"本轮超 {round_to:.0f}s 未结束（等「是否继续」超时）"
 
             in_battle = False
             if track_battle and cur is not None:
@@ -372,12 +411,37 @@ class ZhuaguiTask(Task):
                     ctx.log(f"第 {round_no} 轮第 {battles} 场：已进战，等打完…", level="hit")
                     last_diag = now
                     recover = 0          # 刚进战斗：本轮内补点小闹钟次数重置（每场独立算 recover_max）
+                    supplements_checked = False
+                    left_battle_at = None
                 in_battle_last = True
                 non_battle_since = None          # 战斗中不计「战斗间」时长
             else:
+                was_in_battle = in_battle_last
                 in_battle_last = False
                 if non_battle_since is None:
                     non_battle_since = now       # 刚从战斗出来：新一轮「战斗间」计时
+                if was_in_battle:
+                    left_battle_at = now
+
+                # 脱战一小拍后 → 轮询所有号检查补充双倍点 / 补充红蓝
+                if (not supplements_checked and left_battle_at is not None
+                        and now - left_battle_at >= supplement_settle):
+                    ctx.log(f"第 {round_no} 轮第 {battles} 场战斗结束 → 轮询各号检查补充弹窗…",
+                            level="hit")
+                    self._poll_supplements_all(ctx, wctxs, loop, threshold)
+                    supplements_checked = True
+                    left_battle_at = None
+                    if ctx.should_stop():
+                        return False, None
+                    self._captain_to_front(ctx)
+                    non_battle_since = time.time()
+                    continue
+
+                # 战斗间隙：队长画面若出现「补充双倍点」弹窗，先点「确定」关掉
+                if self._dismiss_double_point(ctx, cur, scene_rect, threshold):
+                    non_battle_since = time.time()
+                    continue
+
                 if track_battle and now - non_battle_since >= battle_gap_to:
                     # 没进战就超时 → 补点小闹钟（重新寻路到下一场）
                     if recover >= recover_max:
@@ -396,8 +460,6 @@ class ZhuaguiTask(Task):
                                 f"「小闹钟」图标，无法补点（{recover}/{recover_max}）。", level="warn")
                     non_battle_since = now       # 重新计时
 
-            if now > round_deadline:
-                return False, f"本轮超 {round_to:.0f}s 未结束（等「是否继续」超时）"
             if now - last_diag >= 15.0:
                 last_diag = now
                 if in_battle:
@@ -412,6 +474,122 @@ class ZhuaguiTask(Task):
                             f"补点 {recover}/{recover_max} 次）")
             self._interruptible_sleep(ctx, self._jitter(0.5, ctx))
         return False, None   # 已收到停止信号（调用方不打错误日志）
+
+    # ---- 本轮结束判定：「是否继续」弹窗标识优先，未标则退回「确定」按钮 ----
+    def _round_end_present(self, ctx, cur, scene_rect, threshold):
+        if cur is None or scene_rect is None:
+            return False
+        if self.flags.get("gg_continue_popup") is not None:
+            return self._match_scene(cur, scene_rect, "gg_continue_popup", threshold) is not None
+        # 兼容未标「是否继续弹窗标识」的旧配置：退回「确定」按钮判轮结束，但要排除
+        # 「补充双倍点」弹窗——它的「确定」也是 gg_next，不能当成本轮打完。
+        dp_tpl = self.flags.get("double_point_popup")
+        if dp_tpl is not None and self._match_tpl(cur, scene_rect, dp_tpl, threshold) is not None:
+            return False
+        return self._match_scene(cur, scene_rect, "gg_next", threshold) is not None
+
+    # ---- 「补充双倍点」弹窗：认出专属标识 → 点公共「确定」(gg_next) ----
+    def _dismiss_double_point(self, ctx, cur, scene_rect, threshold):
+        """画面里若出现本任务标定的「补充双倍点」弹窗标识 → 点一下共享「确定」(gg_next)。
+        返回 True=已点（调用方应重新抓图/计时）；未标标识或未命中返回 False。"""
+        dp_tpl = self.flags.get("double_point_popup")
+        if dp_tpl is None:
+            return False
+        hit = self._match_tpl(cur, scene_rect, dp_tpl, threshold)
+        if hit is None:
+            return False
+        confirm_tpl = self.flags.get(GG_NEXT_TPL_KEY)
+        confirm = (self._match_tpl(cur, scene_rect, confirm_tpl, threshold)
+                   if confirm_tpl is not None else None)
+        if confirm is None:
+            if not getattr(self, "_dp_no_confirm_warned", False):
+                self._dp_no_confirm_warned = True
+                ctx.log("认出「补充双倍点」弹窗，但没找到「确定」按钮（检查公共标定 gg_next 确定按钮），本拍不点。",
+                        level="warn")
+            return False
+        self.click_after_hit(ctx, confirm[0], confirm[1])
+        ctx.log(f"认出「补充双倍点」弹窗（{hit[2]:.3f}）→ 点「确定」（{confirm[2]:.3f}）。", level="hit")
+        self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
+        return True
+
+    # ---- 脱战后轮询【所有号】的窗口：补充双倍点 / 补充红蓝 ----
+    def _poll_supplements_all(self, ctx, wctxs, loop, threshold):
+        """逐号检查补充弹窗：命中「补充双倍点」就点「确定」；命中「补充红/蓝」就走
+        base._handle_hpmp_purchase（确定→购买→关商城→开背包双击药水→关背包）。
+        刻意先只读识别、命中才切前台，避免每个号都白抢焦点；结束把队长切回前台。"""
+        dp_tpl = self.flags.get("double_point_popup")
+        popup_tpl = self._shared_template(ctx, HPMP_POPUP_TPL_KEY)
+        shop_tpl = self._shared_template(ctx, HPMP_SHOP_FLAG_TPL_KEY)
+        confirm_tpl = self.flags.get(GG_NEXT_TPL_KEY)
+        found_any = False
+        for wctx in wctxs:
+            if ctx.should_stop():
+                break
+            win = getattr(wctx, "window", None)
+            rect = win.rect() if win is not None else None
+            if rect is None:
+                continue
+            scene = win.grab_screen(rect)
+            if scene is None:
+                continue
+
+            # ① 补充双倍点：点一下共享「确定」
+            dp_hit = self._match_tpl(scene, rect, dp_tpl, threshold) if dp_tpl is not None else None
+            if dp_hit is not None and confirm_tpl is not None and self._activate_for_click(wctx):
+                confirm = self._match_tpl(win.grab_screen(rect), rect, confirm_tpl, threshold)
+                if confirm is not None:
+                    wctx.mouse.human_move(confirm[0], confirm[1])
+                    wctx.mouse.click(confirm[0], confirm[1])
+                    wctx.log(f"认出「补充双倍点」弹窗（{dp_hit[2]:.3f}）→ 点「确定」。", level="hit")
+                    found_any = True
+                    self._hpmp_sleep(ctx, self._jitter(0.4, ctx))
+                    scene = win.grab_screen(rect)
+                    if scene is None:
+                        continue
+            if ctx.should_stop():
+                break
+
+            # ② 补充红/蓝：先读画面认标识，命中才切前台走完整补充流程
+            hpmp_hit = (self._match_tpl(scene, rect, popup_tpl, threshold)
+                        if popup_tpl is not None else None)
+            if hpmp_hit is None and shop_tpl is not None:
+                hpmp_hit = self._match_tpl(scene, rect, shop_tpl, threshold)
+            if hpmp_hit is not None and self._activate_for_click(wctx):
+                # 显式轮询不受 hpmp_guard 节流限制：每个号都要单独判一次
+                self._hpmp_last_scan = 0.0
+                self._hpmp_last_action = 0.0
+                if self._handle_hpmp_purchase(wctx):
+                    found_any = True
+        if found_any:
+            ctx.log("脱战后补充弹窗检查完成。", level="hit")
+        self._captain_to_front(ctx)
+
+    def _activate_for_click(self, wctx, tries=2):
+        """把指定号窗口切到前台并校验（点击前用）；失败返回 False。"""
+        win = getattr(wctx, "window", None)
+        if win is None:
+            return False
+        for _ in range(max(1, tries)):
+            try:
+                if win.is_foreground():
+                    return True
+                if win.activate() and win.is_foreground():
+                    return True
+            except Exception:
+                pass
+            self._hpmp_sleep(wctx, self._jitter(0.2, wctx))
+        try:
+            return bool(win.is_foreground())
+        except Exception:
+            return False
+
+    def _match_tpl(self, cur, scene_rect, tpl, threshold):
+        if cur is None or tpl is None or scene_rect is None:
+            return None
+        m = vision.match(cur, tpl, threshold)
+        if m is None:
+            return None
+        return (scene_rect[0] + m[0], scene_rect[1] + m[1], m[2])
 
     # ---- 开活动 → 找抓鬼卡片 → 点「参加」----
     def _open_and_join(self, ctx, loop, regions, threshold):
@@ -547,15 +725,18 @@ class ZhuaguiTask(Task):
         while not ctx.should_stop():
             scene_rect = self._scene_rect(ctx, regions)
             cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
+            now = time.time()
+            if now > deadline:
+                return False
+            # 等待期间若冒出「补充双倍点」弹窗，先点「确定」关掉（否则会挡着目标按钮）
+            if self._dismiss_double_point(ctx, cur, scene_rect, threshold):
+                continue
             hit = self._match_scene(cur, scene_rect, flag_key, threshold, diagnose_on_miss=True)
             if hit is not None:
                 self.click_after_hit(ctx, hit[0], hit[1])
                 ctx.log(f"点「{label}」（{hit[2]:.3f}）。", level="hit")
                 self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
                 return True
-            now = time.time()
-            if now > deadline:
-                return False
             if now - last_diag >= 15.0:
                 ctx.log(f"等「{label}」…（已 {now - (deadline - timeout):.0f}/{timeout:.0f}s）")
                 last_diag = now
@@ -576,6 +757,9 @@ class ZhuaguiTask(Task):
         while not ctx.should_stop():
             scene_rect = self._scene_rect(ctx, regions)
             cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
+            now = time.time()
+            if now > deadline:
+                return False
 
             cancel_tpl = self.flags.get(cancel_key)
             if cancel_tpl is None and not warned_no_cancel:
@@ -591,6 +775,10 @@ class ZhuaguiTask(Task):
                     self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
                     continue
 
+            # 「补充双倍点」弹窗也可能挡在目标前面：先点「确定」关掉再继续
+            if self._dismiss_double_point(ctx, cur, scene_rect, threshold):
+                continue
+
             hit = self._match_scene(cur, scene_rect, target_key, threshold, diagnose_on_miss=True)
             if hit is not None:
                 self.click_after_hit(ctx, hit[0], hit[1])
@@ -602,9 +790,6 @@ class ZhuaguiTask(Task):
                 self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
                 return True
 
-            now = time.time()
-            if now > deadline:
-                return False
             if now - last_diag >= 15.0:
                 ctx.log(f"等「{target_label}」…（已 {now - (deadline - timeout):.0f}/{timeout:.0f}s）")
                 last_diag = now
