@@ -41,14 +41,24 @@ _NODE_TAG = {NODE_RED: "node_red", NODE_YELLOW: "node_yellow",
 
 
 def task_title(name, cfg=None):
-    """任务显示名：刷副本展开为当前勾选的副本标题列表（按展示顺序），其余取任务类的 title。"""
+    """任务显示名：刷副本展开为当前勾选的副本标题列表（按展示顺序），其余取任务类的 title。
+    抓鬼在摘要里额外标注日常流轮数，形如「抓鬼(x轮)」（x = tasks.zhuagui.loop.max_rounds，
+    与流程控制弹窗里抓鬼行的「轮数」同源；单跑的 single_rounds 不参与这里）。"""
     if name == "dungeon" and cfg is not None:
         titles = get_selected_dungeon_titles(cfg)
         if titles:
             return " -> ".join(titles)
         return "刷副本（未勾选）"
     cls = get_task(name)
-    return cls.title if cls else name
+    title = cls.title if cls else name
+    if name == "zhuagui" and cfg is not None:
+        try:
+            rounds = max(1, int((cfg_mod.task_config(cfg, "zhuagui").get("loop") or {})
+                                .get("max_rounds", 2)))
+        except (TypeError, ValueError):
+            rounds = 2
+        title = f"{title}({rounds}轮)"
+    return title
 
 
 def enabled_chain_entries(cfg):

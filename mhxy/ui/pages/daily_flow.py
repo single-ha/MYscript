@@ -236,6 +236,36 @@ class DailyFlowPage(ctk.CTkToplevel):
             else:
                 self.switch_auto_tuoying.deselect()
 
+    # ------------------------------------------------------------------ 抓鬼轮数（日常流专用）
+    def zhuagui_rounds_value(self):
+        """抓鬼行显示的「日常流程轮数」= tasks.zhuagui.loop.max_rounds（下限 1、默认 2）。
+        注意：它与「日常」页抓鬼行的 single_rounds（单跑轮数）是两个独立键，互不影响。"""
+        tc = cfg_mod.task_config(self.app.cfg, "zhuagui")
+        try:
+            return max(1, int((tc.get("loop") or {}).get("max_rounds", 2)))
+        except (TypeError, ValueError):
+            return 2
+
+    def save_zhuagui_rounds(self, raw):
+        """把抓鬼行的轮数写回 tasks.zhuagui.loop.max_rounds（整条日常流生效）。
+        非法/空输入回退已存值（缺省 2），返回规整后的整数供输入框回填。"""
+        try:
+            val = max(1, int(float(raw)))
+        except (TypeError, ValueError):
+            val = None
+        cfg = cfg_mod.load_config()
+        tc = cfg_mod.task_config(cfg, "zhuagui")
+        loopc = tc.setdefault("loop", {})
+        if val is None:
+            loopc.setdefault("max_rounds", 2)
+            val = loopc["max_rounds"]
+        else:
+            loopc["max_rounds"] = val
+        cfg_mod.set_task_config(cfg, "zhuagui", tc)
+        cfg_mod.save_config(cfg)
+        self.app.cfg = cfg
+        return val
+
     @staticmethod
     def _norm_hhmm(raw, default="10:00"):
         """把输入规整成合法 HH:MM；非法/空返回 default。实现统一在 tasks.daily.normalize_hhmm。"""
@@ -363,7 +393,11 @@ class DailyFlowPage(ctk.CTkToplevel):
             item = self._items[entry[1]]
             if item.kind == "task":
                 if item.runs_now():                 # 启用的任务/组队/解散
-                    middle.append(item.label_text)
+                    txt = item.label_text
+                    if item.name == "zhuagui":
+                        # 摘要里抓鬼带日常流轮数，形如「抓鬼(2轮)」；与起始页日常卡摘要同格式。
+                        txt = f"{txt}({self.zhuagui_rounds_value()}轮)"
+                    middle.append(txt)
             elif item.kind == "flow":
                 name = item.name
                 if not bool(getattr(item, "enabled", False)):

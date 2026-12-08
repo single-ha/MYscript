@@ -49,8 +49,9 @@ class ZhuaguiConfig(ctk.CTkFrame):
         self.lbl_calib.pack(fill="x", padx=16, pady=(8, 0))
         bind_wraplength(self.lbl_calib)
 
-        self.var_rounds, _ = param_entry(card, self.fonts, "抓鬼轮数（领任务次数，跑满即停）", "2", self._on_max_rounds,
-                                         tooltip="队长连续领取并完成多少次抓鬼任务就停")
+        self.var_rounds, _ = param_entry(card, self.fonts, "抓鬼轮数（整条日常流程，领任务次数，跑满即停）", "2", self._on_max_rounds,
+                                         tooltip="整条日常跑到抓鬼这一步时，队长连续领取并完成多少次就停；"
+                                                 "与「日常」页抓鬼行里的「单跑轮数」相互独立，单跑轮数只在单独跑时生效。")
 
         ctk.CTkFrame(card, fg_color="transparent", height=14).pack()
 

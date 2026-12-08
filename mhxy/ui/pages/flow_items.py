@@ -173,12 +173,19 @@ class TaskFlowItem(FlowItem):
 
     def _build_extra(self):
         if self.name:
-            # 普通任务/组队解散行：⚙ 配置 / ＋ 插行 / ✕ 移除 / 开关
+            # 普通任务/组队解散行：⚙ 配置 / ＋ 插行 / ✕ 移除 / 开关。
+            # 抓鬼行在最左侧多一个「轮数」输入框：写 tasks.zhuagui.loop.max_rounds（整条日常流的
+            # 抓鬼轮数），与「日常」页抓鬼行里可编辑的 single_rounds（单跑轮数）是两个独立参数。
+            col = 3
+            if self.name == "zhuagui":
+                self._build_zhuagui_rounds(col)
+                col += 1
+
             cfg_btn = ctk.CTkButton(self, text="⚙ 配置", font=self.page.fonts["small"],
                                     height=24, corner_radius=T.RADIUS_SM, border_width=0,
                                     fg_color=T.BTN, text_color=T.TEXT, cursor="hand2",
                                     command=self.page._open_task_config_for(self.name))
-            cfg_btn.grid(row=0, column=3, rowspan=2, padx=(4, 6), pady=5)
+            cfg_btn.grid(row=0, column=col, rowspan=2, padx=(4, 6), pady=5)
             Tooltip(cfg_btn, "打开该任务在「任务配置」页的配置卡（标定 / 参数）。",
                     self.page.fonts)
 
@@ -187,7 +194,7 @@ class TaskFlowItem(FlowItem):
                                     border_width=0, fg_color=T.BTN, text_color=T.TEXT,
                                     cursor="hand2",
                                     command=lambda k=self.key: self.page._add_below(k))
-            add_btn.grid(row=0, column=4, rowspan=2, padx=(4, 0), pady=5)
+            add_btn.grid(row=0, column=col + 1, rowspan=2, padx=(4, 0), pady=5)
             Tooltip(add_btn, "在该行下方插入一个空白占位，之后点占位标题选定任务。",
                     self.page.fonts)
 
@@ -196,7 +203,7 @@ class TaskFlowItem(FlowItem):
                                     border_width=0, fg_color=T.BTN, text_color=T.DANGER,
                                     cursor="hand2",
                                     command=lambda k=self.key: self.page._remove_task(k))
-            del_btn.grid(row=0, column=5, rowspan=2, padx=(4, 0), pady=5)
+            del_btn.grid(row=0, column=col + 2, rowspan=2, padx=(4, 0), pady=5)
             Tooltip(del_btn, "把这个任务从流程中移除（引擎也不会再自动补回）。",
                     self.page.fonts)
 
@@ -204,7 +211,7 @@ class TaskFlowItem(FlowItem):
             sw = ctk.CTkSwitch(self, text="", variable=self.var, width=44,
                                progress_color=T.ACCENT, fg_color=T.BTN,
                                button_color=T.ON_ACCENT, command=self._on_toggle)
-            sw.grid(row=0, column=6, rowspan=2, padx=(8, 14), pady=5)
+            sw.grid(row=0, column=col + 3, rowspan=2, padx=(8, 14), pady=5)
             self.switch = sw
             Tooltip(sw, "关掉 = 该任务暂不执行（行保留，引擎跳过、不补回）；\n"
                         "再打开即恢复执行。要彻底从流程里删除用 ✕。", self.page.fonts)
@@ -225,6 +232,39 @@ class TaskFlowItem(FlowItem):
                                     command=lambda k=self.key: self.page._remove_task(k))
             del_btn.grid(row=0, column=5, rowspan=2, padx=(4, 14), pady=5)
             Tooltip(del_btn, "删除这个空白占位。", self.page.fonts)
+
+    def _build_zhuagui_rounds(self, col):
+        """抓鬼行内联「轮数」输入：写 tasks.zhuagui.loop.max_rounds，专管整条日常流。"""
+        box = ctk.CTkFrame(self, fg_color="transparent")
+        box.grid(row=0, column=col, rowspan=2, padx=(4, 6), pady=5)
+        ctk.CTkLabel(box, text="轮数", font=self.page.fonts["small"],
+                     text_color=T.TEXT_DIM).pack(side="left", padx=(0, 4))
+        self.rounds_var = ctk.StringVar(value=str(self.page.zhuagui_rounds_value()))
+        ent = ctk.CTkEntry(box, textvariable=self.rounds_var, width=42,
+                           font=self.page.fonts["small"], justify="center",
+                           fg_color=T.SURFACE_2, border_color=T.BORDER)
+        ent.pack(side="left")
+        ctk.CTkLabel(box, text="轮", font=self.page.fonts["small"],
+                     text_color=T.TEXT_DIM).pack(side="left", padx=(3, 0))
+        ent.bind("<FocusOut>", lambda e: self._commit_rounds())
+        ent.bind("<Return>", lambda e: self._commit_rounds())
+        Tooltip(ent, "整条日常跑到抓鬼这一步时，队长连续领取并完成多少轮就停（领任务次数）。\n"
+                     "这里是「日常流程」的抓鬼轮数（tasks.zhuagui.loop.max_rounds）；\n"
+                     "「日常」页抓鬼行里的「单跑轮数」是另一个独立参数，只在单独跑抓鬼时生效。",
+                self.page.fonts)
+        self.rounds_entry = ent
+
+    def _commit_rounds(self):
+        old = self.page.zhuagui_rounds_value()
+        val = self.page.save_zhuagui_rounds(self.rounds_var.get())
+        if val is not None:
+            self.rounds_var.set(str(val))
+            if val != old:
+                # 摘要里「抓鬼(x轮)」要立刻跟着变（关窗时控件可能已销毁，忽略异常）。
+                try:
+                    self.page._refresh_exec_order()
+                except Exception:
+                    pass
 
     def _on_toggle(self):
         # 开关只做「启用/停用」：停用的任务行仍保留在流程里（引擎按 step.enabled 跳过、不补回），
