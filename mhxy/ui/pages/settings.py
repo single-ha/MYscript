@@ -120,7 +120,6 @@ class SettingsPage(ctk.CTkFrame):
         self.var_hk_key = ctk.StringVar(value=sk)
         fc = cfg.get("failsafe_corner", DEFAULT_FAILSAFE)
         self.var_failsafe = ctk.StringVar(value=FAILSAFE_CORNERS.get(fc, "右上角"))
-        self.var_threshold = ctk.DoubleVar(value=self._get_threshold())
         self.var_debug = ctk.BooleanVar(value=bool(cfg.get("debug_log", False)))
         self.var_record = ctk.BooleanVar(value=bool(cfg.get("record_screen", False)))
         self.var_record_fps = ctk.StringVar(value=str(cfg.get("record_fps", 5)))
@@ -139,13 +138,12 @@ class SettingsPage(ctk.CTkFrame):
                                     button_color=T.BORDER, button_hover_color=T.ACCENT, text_color=T.TEXT, dropdown_text_color=T.TEXT, width=240))
         self._row(card, 3, "急停 快捷键（停止一切）", self._build_hotkey(card), sticky="ew")
         self._row(card, 4, "失控急停（甩鼠标到屏幕角）", self._build_failsafe(card), sticky="ew")
-        self._row(card, 5, "识别置信度（匹配阈值）", self._build_threshold(card), sticky="ew")
         self.var_debug_sw = ctk.CTkSwitch(card, text="", variable=self.var_debug,
                                           font=self.fonts["body"], text_color=T.TEXT,
                                           progress_color=T.ACCENT, fg_color=T.BTN,
                                           button_color=T.ON_ACCENT,
                                           command=self._sync_debug_text)
-        self._row(card, 6, "调试日志", self.var_debug_sw)
+        self._row(card, 5, "调试日志", self.var_debug_sw)
         self._sync_debug_text()
         # 录屏开关：开启后每个任务自动录整个屏幕；每次「运行」归一个 run_时间戳 文件夹，仅留最近 3 次运行
         rec_box = ctk.CTkFrame(card, fg_color="transparent")
@@ -159,25 +157,25 @@ class SettingsPage(ctk.CTkFrame):
                      fg_color=T.SURFACE_2, border_color=T.BORDER, width=64).pack(side="left", padx=(12, 6))
         ctk.CTkLabel(rec_box, text="fps（屏幕录像 5 已够，越大越占空间）", font=self.fonts["small"],
                      text_color=T.TEXT_DIM).pack(side="left")
-        self._row(card, 7, "任务录屏", rec_box)
+        self._row(card, 6, "任务录屏", rec_box)
         self._sync_record_text()
         self.var_logfile_sw = ctk.CTkSwitch(card, text="", variable=self.var_logfile,
                                             font=self.fonts["body"], text_color=T.TEXT,
                                             progress_color=T.ACCENT, fg_color=T.BTN,
                                             button_color=T.ON_ACCENT,
                                             command=self._sync_logfile_text)
-        self._row(card, 8, "日志写入文件", self.var_logfile_sw)
+        self._row(card, 7, "日志写入文件", self.var_logfile_sw)
         self._sync_logfile_text()
         keep_box = ctk.CTkFrame(card, fg_color="transparent")
         ctk.CTkEntry(keep_box, textvariable=self.var_keepdays, font=self.fonts["body"],
                      fg_color=T.SURFACE_2, border_color=T.BORDER, width=72).pack(side="left")
         ctk.CTkLabel(keep_box, text="天（0=不自动清理；日志/截图/录屏统一按天删）", font=self.fonts["small"],
                      text_color=T.TEXT_DIM).pack(side="left", padx=(6, 0))
-        self._row(card, 9, "数据保留天数", keep_box)
+        self._row(card, 8, "数据保留天数", keep_box)
 
         # 配置迁移：导出 / 导入（zip 打包 config.json + templates/，换机/换号搬标定）——用户拍板 2026-09-20。
         box = ctk.CTkFrame(card, fg_color="transparent")
-        box.grid(row=10, column=0, columnspan=2, sticky="ew", padx=16, pady=(4, 14))
+        box.grid(row=9, column=0, columnspan=2, sticky="ew", padx=16, pady=(4, 14))
         box.grid_columnconfigure(0, weight=1)
         btns = ctk.CTkFrame(box, fg_color="transparent")
         btns.grid(row=0, column=0, sticky="w")
@@ -423,35 +421,6 @@ class SettingsPage(ctk.CTkFrame):
             row=r, column=0, sticky="w", padx=16, pady=12)
         widget.grid(row=r, column=1, sticky=sticky, padx=16, pady=12)
 
-    # ---- 置信度滑块 ----
-    def _get_threshold(self):
-        tc = cfg_mod.task_config(self.app.cfg, _SNIPER_TASK)
-        try:
-            return float(tc.get("loop", {}).get("match_threshold", 0.85))
-        except (TypeError, ValueError):
-            return 0.85
-
-    def _build_threshold(self, parent):
-        box = ctk.CTkFrame(parent, fg_color="transparent")
-        top = ctk.CTkFrame(box, fg_color="transparent")
-        top.pack(anchor="w", fill="x")
-        slider = ctk.CTkSlider(top, from_=0.60, to=0.99, number_of_steps=39, width=240,
-                               variable=self.var_threshold, command=self._on_threshold,
-                               progress_color=T.ACCENT, button_color=T.ACCENT,
-                               button_hover_color=T.ACCENT_HOVER)
-        slider.pack(side="left")
-        self.thr_value = ctk.CTkLabel(top, text=f"{self.var_threshold.get():.2f}",
-                                      font=self.fonts["body_b"], text_color=T.ACCENT, width=48)
-        self.thr_value.pack(side="left", padx=(12, 0))
-        hint = ctk.CTkLabel(box, text="越高越严格：命中更准但可能漏；越低越宽松：易命中但可能误认。建议 0.85~0.92。",
-                     font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left")
-        hint.pack(fill="x", pady=(4, 0))
-        bind_wraplength(hint)
-        return box
-
-    def _on_threshold(self, val):
-        self.thr_value.configure(text=f"{float(val):.2f}")
-
     # ---- 配置迁移：导出 / 导入（整体备份 config.json + templates/，换机/换号搬标定）----
     def _export_config(self):
         from tkinter import filedialog
@@ -611,7 +580,6 @@ class SettingsPage(ctk.CTkFrame):
         hz = cfg.setdefault("humanize", {})
         tc = cfg_mod.task_config(cfg, _SNIPER_TASK)
         loop = tc.setdefault("loop", {})
-        loop["match_threshold"] = round(float(self.var_threshold.get()), 2)
 
         # 速度/节奏滑块：按来源写回 humanize 或 loop；px_per_step 存整数
         for loc, key, *_ in self.SPEED_FIELDS:
@@ -645,10 +613,6 @@ class SettingsPage(ctk.CTkFrame):
         self.var_logfile.set(bool(self.app.cfg.get("log_to_file", True)))
         self.var_keepdays.set(str(self.app.cfg.get("data_keep_days", 3)))
         self._sync_logfile_text()
-        thr = self._get_threshold()
-        self.var_threshold.set(thr)
-        if hasattr(self, "thr_value"):
-            self.thr_value.configure(text=f"{thr:.2f}")
         for loc, key, *_ in self.SPEED_FIELDS:
             if key in self.speed_vars:
                 v = self._get_value(loc, key)

@@ -798,7 +798,7 @@ DEFAULT_CONFIG = {
         "appreciation": {
             "loop": {
                 "time_limit_min": 30,        # 时间上限（分钟）安全网，0=不限
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,      # 标志模板匹配阈值（0.9：心形模板小，太低会反复命中静态纹理误点）
                 "target_clicks": 5,          # 点击心形图案的目标次数，点满即停
                 "heart_timeout_sec": 120,    # 鉴赏环节超时（秒）：这么久没点满也收尾该号
                 "post_click_sec": 1.0,       # 每点中心形图案后的间隔（秒，带抖动），用户拍板：每次点击延迟 1s
