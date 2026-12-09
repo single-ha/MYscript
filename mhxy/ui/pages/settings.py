@@ -21,6 +21,62 @@ from ..common import (
 _SNIPER_TASK = "sniper"
 
 
+# 账号库 / 队长ID 库是「本机私有标定」，不随配置包导出、导入也不覆盖（user 2026-12-09 拍板）：
+#   · 账号库：templates/tm_login_account{slot}.png + tm_login_account_pick.png
+#             templates/tm_login_char{slot}.png    + tm_login_char_pick.png
+#   · 队长ID 库：templates/tm_leader_id.png + tm_leader_id_slot0..3.png
+# 这些图与使用者本机的账号/角色/队长一一对应，换机或分享配置包时没有意义，还会泄露截图。
+_LOCAL_LIB_TPL_PREFIXES = ("tm_login_account", "tm_login_char", "tm_leader_id")
+
+
+def _is_local_lib_tpl(fname):
+    """templates/ 下的文件名是否属于账号库/队长ID 库的私有标定图。"""
+    return fname.endswith(".png") and fname.startswith(_LOCAL_LIB_TPL_PREFIXES)
+
+
+def _strip_local_lib_meta(cfg):
+    """导出用副本：清空账号库/队长ID 库的元数据，避免包内留下指向未打包图片的悬空引用。
+    只改传入的 dict 副本，不写回磁盘上的真实 config.json。"""
+    tasks = cfg.get("tasks")
+    if not isinstance(tasks, dict):
+        return
+    login = tasks.get("login")
+    if isinstance(login, dict):
+        login["account_library"] = []
+        login["accounts"] = []
+    teaming = tasks.get("teaming")
+    if isinstance(teaming, dict):
+        teaming["leader_id_history"] = []
+        teaming["leader_id_active"] = 0
+        tpl = teaming.get("templates")
+        if isinstance(tpl, dict):
+            tpl["leader_id"] = None
+
+
+def _keep_local_lib_meta(old_cfg, new_cfg):
+    """导入用：配置包不带账号库/队长ID 库，导入后把本机原有元数据写回，避免被包里的空值覆盖。"""
+    old_tasks = old_cfg.get("tasks") or {}
+    new_tasks = new_cfg.get("tasks")
+    if not isinstance(new_tasks, dict):
+        return
+    old_login = old_tasks.get("login") or {}
+    new_login = new_tasks.get("login")
+    if isinstance(new_login, dict):
+        for k in ("account_library", "accounts"):
+            if k in old_login:
+                new_login[k] = old_login[k]
+    old_team = old_tasks.get("teaming") or {}
+    new_team = new_tasks.get("teaming")
+    if isinstance(new_team, dict):
+        for k in ("leader_id_history", "leader_id_active"):
+            if k in old_team:
+                new_team[k] = old_team[k]
+        old_tpl = old_team.get("templates") or {}
+        new_tpl = new_team.get("templates")
+        if isinstance(new_tpl, dict) and "leader_id" in old_tpl:
+            new_tpl["leader_id"] = old_tpl["leader_id"]
+
+
 class SettingsPage(ctk.CTkFrame):
     """设置页：基础项 + 「速度与节奏（手速）」一组滑块，全部可在界面里调。"""
 
@@ -422,8 +478,10 @@ class SettingsPage(ctk.CTkFrame):
         widget.grid(row=r, column=1, sticky=sticky, padx=16, pady=12)
 
     # ---- 配置迁移：导出 / 导入（整体备份 config.json + templates/，换机/换号搬标定）----
+    # 账号库/队长ID 库的私有标定（截图 + 库元数据）不参与导出/导入，见文件顶部说明。
     def _export_config(self):
         from tkinter import filedialog
+        import json
         import zipfile
         path = filedialog.asksaveasfilename(
             title="导出配置", defaultextension=".zip",
@@ -436,30 +494,42 @@ class SettingsPage(ctk.CTkFrame):
             self.app.toast("没有可导出的配置（config.json 不存在）。", T.WARN)
             return
         try:
+            # 直接读原始文件再剔除私有库元数据（不 load_config，避免顺手触发迁移写盘）。
+            cfg_out = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if not isinstance(cfg_out, dict):
+                raise ValueError("config.json 结构异常")
+            _strip_local_lib_meta(cfg_out)
             tpl_dir = cfg_mod.DATA_ROOT / "templates"
             tpl_count = 0
-            acct_count = 0
-            role_count = 0
+            skipped_acct = 0
+            skipped_leader = 0
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.write(str(cfg_file), arcname="config.json")
+                zf.writestr("config.json", json.dumps(cfg_out, ensure_ascii=False, indent=2))
                 if tpl_dir.is_dir():
                     for p in sorted(tpl_dir.rglob("*")):
-                        if p.is_file():
-                            zf.write(str(p), arcname="templates/" + p.relative_to(tpl_dir).as_posix())
-                            tpl_count += 1
-                            name = p.name
-                            if name.startswith("tm_login_account") and name.endswith(".png"):
-                                acct_count += 1
-                            elif name.startswith("tm_login_char") and name.endswith(".png"):
-                                role_count += 1
+                        if not p.is_file():
+                            continue
+                        name = p.name
+                        if _is_local_lib_tpl(name):
+                            if name.startswith("tm_leader_id"):
+                                skipped_leader += 1
+                            else:
+                                skipped_acct += 1
+                            continue
+                        zf.write(str(p), arcname="templates/" + p.relative_to(tpl_dir).as_posix())
+                        tpl_count += 1
         except Exception as e:
             self.app.toast(f"导出配置失败：{e}", T.DANGER)
             return
         parts = [f"模板图 {tpl_count} 张"]
-        if acct_count or role_count:
-            parts.append(f"账号图 {acct_count} 张" if acct_count else "")
-            parts.append(f"角色图 {role_count} 张" if role_count else "")
-        self.app.toast(f"已导出配置 → {path} （{'、'.join(parts)}）", T.SUCCESS)
+        skipped = []
+        if skipped_acct:
+            skipped.append(f"账号库 {skipped_acct} 张")
+        if skipped_leader:
+            skipped.append(f"队长ID 库 {skipped_leader} 张")
+        if skipped:
+            parts.append("未含" + "、".join(skipped))
+        self.app.toast(f"已导出配置 → {path} （{'；'.join(parts)}）", T.SUCCESS)
 
     def _import_config(self):
         from tkinter import filedialog, messagebox
@@ -472,27 +542,34 @@ class SettingsPage(ctk.CTkFrame):
             self.app.toast("选中的文件不是配置文件", T.WARN)
             return
         if not messagebox.askyesno("导入配置",
-                                    f"该压缩包是工具配置包：{detail}\n导入会用它覆盖当前 config.json 与标定模板（含账号库图片），是否继续？"):
+                                    f"该压缩包是工具配置包：{detail}\n导入会用它覆盖当前 config.json 与标定模板；"
+                                    "账号库/队长ID 库属于本机私有标定，不会被导入覆盖。是否继续？"):
             return
         try:
+            old_cfg = cfg_mod.load_config()   # 先记住本机账号库/队长ID 库元数据
             tpl_count = 0
-            acct_count = 0
-            role_count = 0
+            skipped_acct = 0
+            skipped_leader = 0
             with zipfile.ZipFile(path, "r") as zf:
                 for info in zf.infolist():
                     name = info.filename.replace("\\", "/")
                     if name.startswith("templates/") and not info.is_dir():
-                        tpl_count += 1
                         fname = name.split("/")[-1]
-                        if fname.startswith("tm_login_account") and fname.endswith(".png"):
-                            acct_count += 1
-                        elif fname.startswith("tm_login_char") and fname.endswith(".png"):
-                            role_count += 1
+                        if _is_local_lib_tpl(fname):
+                            if fname.startswith("tm_leader_id"):
+                                skipped_leader += 1
+                            else:
+                                skipped_acct += 1
+                            continue
+                        tpl_count += 1
                 self._extract_safely(zf, cfg_mod.DATA_ROOT)
         except Exception as e:
             self.app.toast(f"导入配置失败：{e}", T.DANGER)
             return
-        self.app.cfg = cfg_mod.load_config()
+        new_cfg = cfg_mod.load_config()
+        _keep_local_lib_meta(old_cfg, new_cfg)
+        cfg_mod.save_config(new_cfg)
+        self.app.cfg = new_cfg
         try:
             self.refresh()
         except Exception:
@@ -504,10 +581,11 @@ class SettingsPage(ctk.CTkFrame):
             except Exception:
                 pass
         parts = [f"模板图 {tpl_count} 张"]
-        if acct_count or role_count:
-            parts.append(f"账号图 {acct_count} 张" if acct_count else "")
-            parts.append(f"角色图 {role_count} 张" if role_count else "")
-        self.app.toast(f"已导入配置 （{'、'.join(parts)}）", T.SUCCESS)
+        if skipped_acct or skipped_leader:
+            parts.append("包内账号库/队长ID 库标定已忽略")
+        else:
+            parts.append("账号库/队长ID 库保持本机不变")
+        self.app.toast(f"已导入配置 （{'；'.join(parts)}）", T.SUCCESS)
 
     def _probe_config_zip(self, path):
         """校验 zip 是不是本工具配置文件包：内含 config.json 且 JSON 为 dict 且带 tasks 键。
@@ -535,6 +613,9 @@ class SettingsPage(ctk.CTkFrame):
         for info in zf.infolist():
             rel = info.filename.replace("\\", "/")
             if rel.startswith("/") or ".." in rel.split("/"):
+                continue
+            # 账号库/队长ID 库是本机私有标定：老配置包里即使带了也不落盘，避免冲掉本机槽位图。
+            if rel.startswith("templates/") and _is_local_lib_tpl(rel.split("/")[-1]):
                 continue
             target = dest / rel
             if info.is_dir():
