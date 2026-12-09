@@ -212,10 +212,7 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
     结算界面 → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟，见下各键注释。"""
     return {
         "loop": {
-            "match_threshold": 0.85,     # 标志模板匹配阈值
-            "card_match_threshold": 0.9,   # 活动列表「找副本卡片」的专属阈值：卡片模板若框到多卡公共UI，镜像卡也常拿 0.9x
-                                           # 分。真卡(标定原帧)≈0.99 稳过、镜像被挡；专属模板靠标定自检把关（见
-                                           # calibrate_dialog._verify_card_tpl 独特性格检），此处阈值只作运行时兜底
+            "match_threshold": 0.9,     # 兼容旧调用点；实际值由顶层 cfg["match_threshold"] 统一注入（见 task_config）
             "npc_dialog_sec": 60,        # 点「参加」后等角色寻路到 NPC、弹出「选择副本」对话框的超时
             "poll_sec": 1.0,           # 副本内统一轮询的间隔：空闲/等战斗打完全的空转节奏（默认 1s；调小更灵敏更费CPU，调大更省但不及时发现按钮）
             "step_timeout_sec": 30,      # 副本内统一轮询的「寻路等待」超时：点跳过剧情/小闹钟后在等「进入战斗」出现的空闲上限
@@ -299,7 +296,7 @@ def _mk_login():
         "account_library": [],      # 账号库 [{slot, name}, ...]（由账号库弹窗写，slot 0~LOGIN_ACCOUNT_SLOTS-1）
         "accounts": [],             # 登录队列 = 有序账号槽位号（最多 LOGIN_MAX_ACCOUNTS 个；由账号库弹窗写）
         "loop": {
-            "match_threshold": 0.85,        # 模板匹配阈值（账号卡/流程模板共用）
+            "match_threshold": 0.9,        # 模板匹配阈值（账号卡/流程模板共用）
             "client_launch_timeout_sec": 180,  # 启动客户端后等它的窗口出现的超时
             "client_between_sec": 3.0,      # 一个号进完游戏到起下一个客户端之间的间隔
             "step_timeout_sec": 30,         # 等「用户/切换账号/选择账号/登录/进入游戏」出现的单步超时
@@ -348,9 +345,7 @@ def _mk_weekly():
     模板：card/join/confirm/enter 在本任务命名空间标定；battle_flag/clock/活动列表区 走「任务配置」页全局共享标定。"""
     return {
         "loop": {
-            "match_threshold": 0.85,       # 标志模板匹配阈值
-            "card_match_threshold": 0.9,   # 找活动卡片的专属阈值：卡片模板若框到多卡公共UI，镜像卡常拿 0.9x 分；
-                                           # 真卡(标定原帧)≈0.99 稳过、镜像被挡，此处阈值作运行时兜底
+            "match_threshold": 0.9,       # 兼容旧调用点；实际值由顶层 cfg["match_threshold"] 统一注入（见 task_config）
             "npc_dialog_sec": 60,          # 点「参加」后等角色寻路到活动 NPC、弹出「参加活动」按钮的超时
             "select_play_sec": 20,          # 海底世界专属：点完「参加活动」后等「选择玩法」界面出现的超时
             "select_play_confirm_sec": 15,  # 海底世界专属：点完玩法后等公共「确认」按钮出现的超时
@@ -415,6 +410,9 @@ LOGIN_FLOW_TPL_LABELS = {"switch_account": "「切换账号」", "enter_game": "
 LOGIN_REQUIRED_REGION = "account_list"
 LOGIN_CHAR_REGION = "char_list"     # 「已有角色」列表区（选角色时滚轮在此翻找角色卡，同账号列表区）
 
+# 全局图片匹配阈值默认值（配置项 cfg["match_threshold"]；所有模板识别共用这一个参数）
+DEFAULT_MATCH_THRESHOLD = 0.9
+
 DEFAULT_CONFIG = {
     # ---- 跨任务共享 ----
     "window_title": "梦幻西游",          # 游戏窗口标题关键字（模糊匹配）
@@ -439,6 +437,11 @@ DEFAULT_CONFIG = {
     "grab_auto_activate": True,          # 任务识别抓图前若窗口不在前台先激活再抓（用户拍板 2026-09-26）：
                                          #   mss 抓屏是屏幕真实像素，窗口被盖时认错；多开轮询会频繁切前台，
                                          #   嫌闪可设 false 回到「只抓不激活」。见 core/window.set_grab_auto_activate
+
+    # ---- 全局图片识别阈值（唯一参数，user 2026-12-10 拍板）----
+    # 所有模板匹配（任务标志/按钮/卡片、组队/整理背包、弹窗·红蓝守卫、主界面判定、抢关注等）
+    # 统一读这一个值，不再各任务各存一份。默认 0.9；改它 = 全局更严/更松。
+    "match_threshold": 0.9,
 
     # ---- 目标窗口选择（基础特性，跨任务共享）----
     #   所有任务都基于它确定「操作哪个号」：单开=选 1 个窗口，多开=选多个号轮流操作。
@@ -476,7 +479,6 @@ DEFAULT_CONFIG = {
     "popup_guard": {
         "enabled": True,           # 总开关。默认开；未标 popup_close 模板时自动无效
         "interval_sec": 2.0,       # 两次扫描的最小间隔秒数（节流，防频繁抓图/抢鼠标节奏）
-        "match_threshold": 0.85,   # popup_close 模板匹配阈值
         "max_clicks": 3,           # 同一个弹窗连续点几次「×」还没消失 → 升级处理
         "click_settle_sec": 0.6,   # 点完「×」后等弹窗消失的冷却秒数
         "esc_fallback": True,      # × 点不掉时按 Esc 兜底（只在这种已确认有弹窗时才按）
@@ -496,7 +498,6 @@ DEFAULT_CONFIG = {
     "hpmp_guard": {
         "enabled": True,           # 总开关。默认开；购买按钮/红或蓝标识/药水图标没标齐时自动无效
         "interval_sec": 2.0,       # 两次扫描的最小间隔秒数（节流）
-        "match_threshold": 0.85,   # 弹窗标识、按钮与药水图标的匹配阈值
         "step_settle_sec": 0.8,    # 每点一步后等界面切换的秒数（确定→商城、购买→可关窗、开背包→列表落定）
         "step_timeout_sec": 12.0,  # 等「购买」按钮出现的超时；超时放弃本次处理（避免死循环），下次扫描重来
         "bag_open_settle_sec": 0.8,  # 发 open_bag 后等背包面板打开的秒数
@@ -575,7 +576,7 @@ DEFAULT_CONFIG = {
                 "refresh_interval_sec": 0.2,    # 两轮「进货架查看」之间的间隔（带抖动），别太机械【标准抢货档】
                 "shelf_load_wait_sec": 1.2,     # 等货架加载的「最长」等待（自适应：画面静止即提前结束，这是上限/超时）
                 "shelf_load_min_sec": 0.15,     # 等货架加载的「最短」等待（再快也至少等这么久，给画面起步时间）【标准抢货档】
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "after_buy_cooldown_sec": 2.0,
                 "confirm_timeout_sec": 1.5   # 点「购买」后等确认弹窗出现的轮询上限（识别到即点，这是超时兜底）
             },
@@ -598,7 +599,7 @@ DEFAULT_CONFIG = {
                 "refresh_interval_sec": 0.2,    # 两轮刷新之间的间隔（带抖动），与抢关注同档
                 "shelf_load_wait_sec": 1.2,     # 等列表加载的上限（自适应：画面静止即提前结束）
                 "shelf_load_min_sec": 0.15,     # 等列表加载的最短时间
-                "match_threshold": 0.85,        # 标志模板（坊/摊/购买/确认）匹配阈值
+                "match_threshold": 0.9,        # 标志模板（坊/摊/购买/确认）匹配阈值
                 "ocr_threshold": 0.5,           # OCR 单行置信度阈值（低于此判认不出、跳过该行不瞎买；旧 digit_threshold 已迁移）
                 "after_buy_cooldown_sec": 2.0,  # 一次下单后的冷却
                 "confirm_timeout_sec": 1.5,     # 点「购买」后等「确认购买」弹窗的轮询上限
@@ -621,7 +622,7 @@ DEFAULT_CONFIG = {
         "treasure_map": {
             "loop": {
                 "time_limit_min": 30,        # 时间上限（分钟）安全网，0=不限；主终止是「背包挖空」
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,     # 标志模板匹配阈值
                 "tick_interval_sec": 0.6,    # 每次「截图→判状态」的节拍（带抖动）
                 "still_diff": 8.0,           # 收集/挖宝判「人物静止」的整屏帧差阈值：低于此算静止。
                                              #   太小→待机动画/周围走动/特效让永远判不到静止→误超时；
@@ -670,7 +671,7 @@ DEFAULT_CONFIG = {
         "escort": {
             "loop": {
                 "time_limit_min": 30,        # 时间上限（分钟）安全网，0=不限；主终止是「对话框不再弹出」
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,     # 标志模板匹配阈值
                 "tick_interval_sec": 0.5,    # 多开轮转节拍：所有号各推进一步后的间隔（带抖动）
                 "max_escorts": 3,            # 押镖次数：做满即停（与「对话框不再弹出」互为保险）
                 "done_idle_sec": 6.0,        # 已是最后一趟、「运镖中」标志消失且无新对话框，持续这么久→判定全部结束
@@ -710,7 +711,7 @@ DEFAULT_CONFIG = {
             "loop": {
                 "time_limit_min": 45,        # 本任务总时间上限（分钟），0=不限；独立跑与日常链都生效，到点先走「离开」收尾。
                                              # ⚠ 若希望单轮超时先生效，需 > battle_timeout_sec/60（单轮上限）；更小的值会先触发总上限收尾
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,     # 标志模板匹配阈值
                 "battle_rounds": 3,          # 难度关卡战斗次数：累计点「进入战斗」达 N 次、且当前非战斗态即点「离开」收尾
                                              #   （每号只进一次秘境，不再重开活动多轮）
                 "tick_interval_sec": 0.5,    # 多开轮转节拍：所有号各推进一步后的间隔（带抖动）
@@ -764,7 +765,7 @@ DEFAULT_CONFIG = {
         "sanjie": {
             "loop": {
                 "time_limit_min": 30,        # 时间上限（分钟）安全网，0=不限
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,     # 标志模板匹配阈值
                 "answer_idle_sec": 30,       # 答题循环里长时间找不到选项按钮就按结束处理
                 "answer_pos": None,          # 不标定选项模板时的固定点位 [fx, fy]（答题选项在 scene 内的相对坐标 0~1）；有模板时可留空
                 "tick_interval_sec": 0.5,    # 多开轮转节拍：所有号各推进一步后的间隔（带抖动）
@@ -834,7 +835,7 @@ DEFAULT_CONFIG = {
         #   组队设置（已组队/跑完解散/队长）统一在共享 tasks.teaming；这里只放抓鬼自己的模板/区域/流程超时。
         "zhuagui": {
             "loop": {
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,     # 标志模板匹配阈值
                 "max_rounds": 2,             # 抓鬼轮数 = 领任务次数，跑满即停（整条龙跑抓鬼用，默认 2）
                 "single_rounds": 2,          # 日常页点「抓鬼」【单独跑】时的轮数：只在该单跑内存覆盖里顶替
                                              #   max_rounds，与整链 max_rounds 相互独立、互不影响（user 2026-11-01）
@@ -936,7 +937,7 @@ DEFAULT_CONFIG = {
             "skip_team": False,          # 已组队=跳过自动组队，直接由队长跑（无需组队标定）
             "auto_disband": False,       # 跑完后是否自动解散队伍（所有号退队）
             "loop": {
-                "match_threshold": 0.85,     # 标志模板匹配阈值
+                "match_threshold": 0.9,     # 标志模板匹配阈值
                 "tick_interval_sec": 0.5,    # 多号轮转节拍：所有号各推进一步后的间隔（带抖动）
                 "form_timeout_sec": 180,     # 组队整体超时（安全网）：到点仍没成形就降级结束
                 "create_timeout_sec": 15,    # 队长等「创建队伍/申请」按钮出现的超时
@@ -993,7 +994,7 @@ DEFAULT_CONFIG = {
             "auto_organize": False,              # true=「自动整理背包」：只在各任务交接处触发（daily 链任务切换时），
                                                  #   检测到背包满图标(bag_full_icon)就自动整理一遍；单个任务执行中不触发。
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "auto_check_interval_sec": 20,   # 自动整理：同一个号两次「检测背包满」之间的最小间隔(秒)，
                                                  #   避免每轮都截图匹配、也避免战斗/过场频繁打断
                 "open_item_click": "right",      # 打开物品操作菜单的方式：right(右键,默认)/left/double
@@ -1085,7 +1086,7 @@ DEFAULT_CONFIG = {
         #   对每个所选窗口：打开帮派界面 → 点「福利」页签 → 点「签到」按钮。scene 留空=整窗检测。
         "guild_checkin": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "step_timeout_sec": 30,           # 等「福利」页签/「签到」按钮出现的单步超时
             },
             "regions": {"scene": None},
@@ -1099,7 +1100,7 @@ DEFAULT_CONFIG = {
         #   对每个所选窗口：打开活动界面 → 依次点 20/40/60/80/100 五档「领取」按钮。scene 留空=整窗检测。
         "activity_reward": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "step_timeout_sec": 30,           # 等每档「领取」按钮出现的单步超时
             },
             "regions": {"scene": None},
@@ -1121,7 +1122,7 @@ DEFAULT_CONFIG = {
         #   节日奖励三张模板（festival_btn/claim_festival/reward_icon）全可选：任一没标=整段跳过领奖。
         "guaguale": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "step_timeout_sec": 20,         # 等「福利」/「打开刮刮乐」按钮出现的单步超时
                 "ready_max": 3,                 # 开刮前最多试几轮把该号带回主界面（日常链里上一条任务没收拾干净时用）
                 "festival_wait_sec": 4,         # 刮完后等「节日奖励」按钮出现多久（没有=今天没得领，直接收尾）
@@ -1728,10 +1729,30 @@ def save_config(cfg):
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 
+def match_threshold(cfg=None, default=DEFAULT_MATCH_THRESHOLD):
+    """全局图片匹配阈值：所有模板识别统一读 cfg["match_threshold"]（默认 0.9）。
+
+    传 None 时只取默认值（供没有 cfg 的底层兜底用）。非法/越界（<=0 或 >1）一律回落默认，
+    避免把匹配阈值写成 0 导致「任何画面都算命中」或 >1 导致永远认不出。
+    """
+    src = cfg if isinstance(cfg, dict) else DEFAULT_CONFIG
+    try:
+        val = float(src.get("match_threshold", default))
+    except (TypeError, ValueError):
+        return float(default)
+    if not 0.0 < val <= 1.0:
+        return float(default)
+    return val
+
+
 def task_config(cfg, task_name):
     """取某任务的配置块，缺失则用默认补。"""
     default = DEFAULT_CONFIG["tasks"].get(task_name, {})
     tc = _deep_merge(default, cfg.get("tasks", {}).get(task_name, {}))
+    # 全局唯一图片识别阈值：无论各任务旧配置里存了什么，统一用顶层 cfg["match_threshold"]。
+    # 写进 loop 只为兼容仍直接读 loop["match_threshold"] 的调用点（运行时/UI 也据此显示同一个值）。
+    if isinstance(tc.get("loop"), dict):
+        tc["loop"]["match_threshold"] = match_threshold(cfg)
     # 把共享公共区域（tasks.shared.regions）叠加进本任务 regions：已标定的覆盖、空的不动。
     # 「活动列表区/背包列表区」跨任务画面相同，统一在此叠加 → 在任意任务页标一次，所有任务
     # （运行时读取 + 各页就绪判定 + 标定状态）一律自动通用，无需逐任务标定。

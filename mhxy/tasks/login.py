@@ -32,7 +32,7 @@ from ..core import scan
 from ..core import vision
 from ..core import window as win_mod
 from ..core.config import (LOGIN_FLOW_TPL_KEYS, LOGIN_FLOW_TPL_LABELS, LOGIN_MAX_ACCOUNTS,
-                           LOGIN_REQUIRED_REGION, LOGIN_CHAR_REGION)
+                           LOGIN_REQUIRED_REGION, LOGIN_CHAR_REGION, match_threshold)
 from .base import Task, register
 
 _NS = "login"
@@ -119,7 +119,7 @@ class LoginTask(Task):
         args = [a for a in str(tc.get("client_args") or "").split() if a]
         slots = self.selected_slots(ctx.cfg)
         names = {s: self.slot_name(ctx.cfg, s) for s in slots}
-        threshold = float(loop.get("match_threshold", 0.85))
+        threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
         templates = tc.get("templates") or {}
         flags = {k: (vision.load_template(templates.get(k)) if templates.get(k) else None)
                  for k in LOGIN_FLOW_TPL_KEYS}
@@ -413,7 +413,7 @@ class LoginTask(Task):
             log=lambda m: ctx.log(m), label=list_label)
         if not res.found and best[0] > 0:
             ctx.log(f"{name} 的{card_kind}在{list_label}里最高匹配分只有 {best[0]:.3f}（当前阈值 {threshold:.2f}）——"
-                    "接近阈值=阈值偏严（到「任务配置」页登录卡把 match_threshold 调低一点）；"
+                    "接近阈值=阈值偏严（到「设置」页把「识别阈值（全局）」调低一点）；"
                     f"远低于阈值(如 <0.7)={miss_hint}。", level="warn")
         return res.found
 
@@ -473,7 +473,7 @@ class LoginTask(Task):
             return
         self._login_popup_last = now
         from ..ui import ui_state
-        point = ui_state.find_popup_close(cfg, window, float(pg.get("match_threshold", 0.85)))
+        point = ui_state.find_popup_close(cfg, window)
         if point is None:
             return
         ctx.mouse.human_move(point[0], point[1])
@@ -486,7 +486,7 @@ class LoginTask(Task):
         scene = ctx.window.grab_screen(rect) if rect is not None else None
         cap = self._save_capture(ctx, scene, "login_entered_unconfirmed") if scene is not None else None
         score = self._shop_icon_best_score(ctx, scene) if scene is not None else None
-        sc = ("，商城图标对照分 %.3f（阈值 0.8）" % score) if score is not None else ""
+        sc = ("，商城图标对照分 %.3f（阈值 %.2f）" % (score, match_threshold(ctx.cfg))) if score is not None else ""
         extra = ("（截图 %s）" % cap) if cap else ""
         ctx.log("进游戏后没确认到商城图标%s——多半被公告/活动弹窗挡住或图标样子变了，"
                 "已按进入完成放行、继续下一个号。若图标确实在画面上却频繁出现此提示，"

@@ -27,7 +27,7 @@ from ..core.config import (CAPTURES_DIR, ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB
                           GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY,
                           HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY,
                           HP_POTION_TPL_KEY, MP_POTION_TPL_KEY,
-                          HPMP_POTION_TPL_KEYS, JOIN_BUTTON_TPL_KEY)
+                          HPMP_POTION_TPL_KEYS, JOIN_BUTTON_TPL_KEY, match_threshold)
 from ..core.input import CLICK_DELAY, TEAM_CLICK_DELAY
 
 _REGISTRY = {}
@@ -366,7 +366,7 @@ class Task:
         if not window.is_foreground():
             return
         from ..ui import ui_state
-        point = ui_state.find_popup_close(cfg, window, float(pg.get("match_threshold", 0.85)))
+        point = ui_state.find_popup_close(cfg, window)
         if point is None:
             self._popup_episode = {}
             return
@@ -555,7 +555,7 @@ class Task:
             return False
 
         from ..ui import ui_state
-        threshold = float(hg.get("match_threshold", 0.85))
+        threshold = match_threshold(cfg)
         # 公共前提：购买按钮 + 红/蓝药水至少一个要标定（药水是最终双击目标）。
         # 入口标识 hpmp_popup（补充提示框）/ hpmp_shop_flag（直接弹购买界面）至少要一个有效，
         # 走提示框老形态才额外需要 gg_next「确定」。
@@ -740,7 +740,7 @@ class Task:
         旧法只搜「条目中心上下 ±条带高」的窄条，但游戏里卡片「参加」按钮常与图标/文字条带
         有 ~20px 级纵向错位（按钮贴卡片中下部），错位稍大按钮就整枚漏在条带外（实测即此）。
         这里改为：在条目所在【整列】里用 match_multi 枚举全部 join 模板命中（阈值取
-        max(threshold, 0.7) 滤掉背景噪声——实测真按钮 0.90+，噪点 ~0.38），按「垂直距离
+        全局识别阈值 threshold 滤掉背景噪声——实测真按钮 0.90+，噪点 ~0.38），按「垂直距离
         离条目中心最近的按钮」取目标，且距离须 ≤ max_follow（≈0.55×该列行距中位数、下限
         60px）——超出容差 = 该行按钮不在可视区（卡片贴列表边缘被裁/按钮状态不同），返回
         None 交由上层微滚或告警。整列裁剪只扫条目所在列，天然满足「卡片列内找、不跨列点
@@ -774,7 +774,7 @@ class Task:
         if x1 - x0 < 1:
             return None
         col = scene[:, x0:x1]
-        lo_thr = max(float(threshold), 0.7)
+        lo_thr = float(threshold)   # 直接沿用全局识别阈值（不再单独放宽到 0.7）
         hits = vision.match_multi(col, join_tpl, lo_thr, max_hits=64, sort_origin_top_left=True,
                                    template_name="join_button", task_name=self.name, window_rect=rect)
         if not hits:

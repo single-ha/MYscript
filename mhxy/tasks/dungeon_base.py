@@ -765,10 +765,8 @@ class DungeonBaseTask(TuoyingFlow, Task):
         # 找出卡片的模板优先级（类型专属，见 _entry_card_keys）：侠士本=侠士卡优先、普通卡兜底；
         # 普通本只用普通卡。probe 里据此逐级取第一个达标的候选。
         card_keys = self._entry_card_keys()
-        # 找副本卡片专用的更严阈值：entry_common/entry_xiashi 若框到多卡公共UI，镜像卡常拿 0.9x 分、
-        # 真卡(标定原帧)≈0.99。用专属阈值分开，宁可继续滚动也不误认别的活动卡（曾因 0.85 误认运镖）。
-        card_cut = float(loop.get("card_match_threshold", 0.0))
-        card_cut = card_cut if card_cut > 0.0 else threshold
+        # 找副本卡片直接用全局识别阈值（原「卡片专属阈值 card_match_threshold」已并入全局阈值）。
+        card_cut = threshold
 
         def grab_rect():
             rect = (ctx.window.region_to_screen_rect(list_region)
@@ -800,9 +798,9 @@ class DungeonBaseTask(TuoyingFlow, Task):
                     if not rec["_low_warned"]:
                         rec["_low_warned"] = True
                         ctx.log(
-                            f"卡片候选分数不足（{meta[0]:.3f} < loop.card_match_threshold {card_cut:.2f}），"
+                            f"卡片候选分数不足（{meta[0]:.3f} < 识别阈值 {card_cut:.2f}），"
                             "判定为镜像卡不敢认，继续滚动另找；如反复出现，请重新圈选副本卡上更独特的部分、"
-                            "或调大该阈值。", level="warn")
+                            "或到「设置」页把「识别阈值（全局）」调小。", level="warn")
                     return scan.SCROLL, None
                 # 主卡没候选（侠士卡不在/没标定、普通卡也不在）——滚动
                 rec["_join_warned"] = False

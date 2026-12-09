@@ -240,7 +240,7 @@ class TaskContext:
         if scene is None:
             self.log("自动整理·跳过：抓屏失败", level="debug")
             return
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = cfg_mod.match_threshold(self.cfg)   # 全局唯一识别阈值
         if vision.match(scene, tpl, threshold) is None:
             score, pos = vision.best_score(scene, tpl)
             self.log(f"自动整理·未满（best={score:.3f}，阈值={threshold}，位置={pos}）", level="debug")

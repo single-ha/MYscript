@@ -10,7 +10,7 @@ import time
 
 from ..core import vision
 from ..core import window as win_mod
-from ..core.config import BUY_BUTTON_TPL_KEY
+from ..core.config import BUY_BUTTON_TPL_KEY, match_threshold
 from .base import Task, register
 
 
@@ -223,7 +223,7 @@ class SniperTask(Task):
         scene = ctx.window.grab_screen(rect)
         if scene is None:
             return False
-        return vision.match(scene, img, 0.8) is not None
+        return vision.match(scene, img, match_threshold(ctx.cfg)) is not None
 
     def _open_market(self, ctx, regions):
         """自动进商城：先回主界面（ESC 关面板），再点「商城图标」进入商城——省去运行前手动开商城的一步。
@@ -257,7 +257,7 @@ class SniperTask(Task):
         if scene is None:
             ctx.log("截图失败，跳过自动进商城。", level="warn")
             return False
-        hit = vision.match(scene, tpl_img, 0.75)
+        hit = vision.match(scene, tpl_img, match_threshold(cfg))
         if hit is None:
             ctx.log("主界面上没识别到商城图标，跳过自动进商城（若误判可到「任务配置」页核对全局共享标定）。",
                     level="warn")
@@ -294,7 +294,7 @@ class SniperTask(Task):
             return ctx.window.region_to_screen_rect(tab_region)
 
         def probe(scene, rect):
-            hit = vision.match(scene, img, 0.75)
+            hit = vision.match(scene, img, match_threshold(ctx.cfg))
             if hit is None:
                 return scan.SCROLL, None
             return scan.ACCEPT, (rect[0] + hit[0], rect[1] + hit[1], hit[2])
@@ -348,7 +348,7 @@ class SniperTask(Task):
             ctx.log("「摆摊」页签模板缺失，跳过点页签。", level="warn")
             return False
         scene = ctx.window.grab_screen(rect)
-        hit = vision.match(scene, img, 0.78) if scene is not None else None
+        hit = vision.match(scene, img, match_threshold(ctx.cfg)) if scene is not None else None
         if hit is None:
             ctx.log("没识别到「摆摊」页签，跳过（已在商城界面也可继续识别）。", level="warn")
             return False
@@ -360,11 +360,14 @@ class SniperTask(Task):
         self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
         return True
 
-    def _click_template(self, ctx, key, threshold=0.75, speed=None, timeout=0.0):
+    def _click_template(self, ctx, key, threshold=None, speed=None, timeout=0.0):
         """在窗口内找某「标志模板」并拟人点击其中心。
+        - threshold 不传=全局识别阈值 cfg["match_threshold"]（0.9）。
         - timeout > 0：轮询匹配，命中即点击；被停止或超时返回是否已点击(True/False)。
         - timeout <= 0：单次匹配（保持原行为），返回是否已点击(True/False)。
         供「坊/摊」标识刷新、购买/确认按钮这些会移动/变化的元素使用。"""
+        if threshold is None:
+            threshold = match_threshold(ctx.cfg)
         tc = ctx.task_cfg(self.name)
         tpl_path = (tc.get("templates") or {}).get(key)
         # 「购买」按钮已迁公共标定（tasks.shared.buy_button）：优先读公共，旧 sniper 位置保留兼容兜底。

@@ -71,7 +71,7 @@ class GuildCheckinTask(Task):
         dry_run = False
         loop = tc.get("loop", {}) or {}
         regions = tc.get("regions", {}) or {}
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = loop.get("match_threshold", 0.9)
         timeout = loop.get("step_timeout_sec", 30)
         self.flags = self._load_flags(tc)
         wins = ctx.select_windows()
@@ -182,7 +182,7 @@ class GuildCheckinTask(Task):
         tc = wctx.task_cfg(_NS)
         loop = tc.get("loop", {}) or {}
         regions = tc.get("regions", {}) or {}
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = loop.get("match_threshold", 0.9)
         timeout = loop.get("step_timeout_sec", 30)
         self.flags = self._load_flags(tc)
         rec = self._new_record(wctx, False, threshold, timeout, regions)

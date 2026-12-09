@@ -19,7 +19,7 @@ import time
 
 from ..core import vision
 from ..core import ocr as ocr_mod
-from ..core.config import BUY_BUTTON_TPL_KEY, CAPTURES_DIR
+from ..core.config import BUY_BUTTON_TPL_KEY, CAPTURES_DIR, match_threshold
 from .base import Task, register
 
 
@@ -311,7 +311,9 @@ class SnipeNonpremiumTask(Task):
         return False
 
     # ---- 标志模板识别点击（同抢关注，购买按钮兼容读公共标定）----
-    def _click_template(self, ctx, key, threshold=0.75, speed=None, timeout=0.0):
+    def _click_template(self, ctx, key, threshold=None, speed=None, timeout=0.0):
+        if threshold is None:
+            threshold = match_threshold(ctx.cfg)
         tc = ctx.task_cfg(self.name)
         tpl_path = (tc.get("templates") or {}).get(key)
         if key == BUY_BUTTON_TPL_KEY and not tpl_path:

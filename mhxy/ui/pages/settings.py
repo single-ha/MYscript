@@ -181,6 +181,8 @@ class SettingsPage(ctk.CTkFrame):
         self.var_record_fps = ctk.StringVar(value=str(cfg.get("record_fps", 5)))
         self.var_logfile = ctk.BooleanVar(value=bool(cfg.get("log_to_file", True)))
         self.var_keepdays = ctk.StringVar(value=str(cfg.get("data_keep_days", 3)))
+        self.var_match_threshold = ctk.StringVar(
+            value=str(cfg.get("match_threshold", cfg_mod.DEFAULT_MATCH_THRESHOLD)))
 
         ctk.CTkLabel(card, text="基础", font=self.fonts["h2"], text_color=T.TEXT).grid(
             row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 4))
@@ -229,9 +231,17 @@ class SettingsPage(ctk.CTkFrame):
                      text_color=T.TEXT_DIM).pack(side="left", padx=(6, 0))
         self._row(card, 8, "数据保留天数", keep_box)
 
+        # 全局识别阈值：所有图片模板匹配统一读这一个参数（默认 0.9）。
+        thr_box = ctk.CTkFrame(card, fg_color="transparent")
+        ctk.CTkEntry(thr_box, textvariable=self.var_match_threshold, font=self.fonts["body"],
+                     fg_color=T.SURFACE_2, border_color=T.BORDER, width=72).pack(side="left")
+        ctk.CTkLabel(thr_box, text="（0.5~0.99，所有图片识别共用，默认 0.9；越高越严越不漏认、越低越宽松易误认）",
+                     font=self.fonts["small"], text_color=T.TEXT_DIM).pack(side="left", padx=(6, 0))
+        self._row(card, 9, "识别阈值（全局）", thr_box)
+
         # 配置迁移：导出 / 导入（zip 打包 config.json + templates/，换机/换号搬标定）——用户拍板 2026-09-20。
         box = ctk.CTkFrame(card, fg_color="transparent")
-        box.grid(row=9, column=0, columnspan=2, sticky="ew", padx=16, pady=(4, 14))
+        box.grid(row=10, column=0, columnspan=2, sticky="ew", padx=16, pady=(4, 14))
         box.grid_columnconfigure(0, weight=1)
         btns = ctk.CTkFrame(box, fg_color="transparent")
         btns.grid(row=0, column=0, sticky="w")
@@ -243,8 +253,8 @@ class SettingsPage(ctk.CTkFrame):
                       corner_radius=T.RADIUS_SM, fg_color=T.BTN, hover_color=T.BTN_HOVER,
                       text_color=T.TEXT, border_width=1, border_color=T.BORDER,
                       command=self._import_config).pack(side="left")
-        hint = ctk.CTkLabel(box, text="导出把 config.json 和 templates/（标定模板图 + 账号库账号/角色图）打成 zip；导入用 zip 覆盖还原，"
-                                      "换机/换号搬标定就靠它。导入会覆盖当前配置。",
+        hint = ctk.CTkLabel(box, text="导出把 config.json 和 templates/（各任务标定模板图）打成 zip；导入用 zip 覆盖还原，"
+                                      "换机/换号搬标定就靠它。账号库、队长ID库等本机私有标定不随包导出。导入会覆盖当前配置。",
                             font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left")
         hint.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         bind_wraplength(hint)
@@ -646,6 +656,11 @@ class SettingsPage(ctk.CTkFrame):
         except (TypeError, ValueError):
             keep_days = 3
         cfg["data_keep_days"] = max(0, keep_days)
+        try:
+            _mt = float(str(self.var_match_threshold.get()).strip() or cfg_mod.DEFAULT_MATCH_THRESHOLD)
+        except (TypeError, ValueError):
+            _mt = cfg_mod.DEFAULT_MATCH_THRESHOLD
+        cfg["match_threshold"] = min(0.99, max(0.5, _mt))
 
         # 保留天数改小后立刻按新规则全量清理一次（日志/截图/调试图/录屏，best-effort，后台线程不卡界面）。
         if cfg["data_keep_days"] > 0:
@@ -693,6 +708,8 @@ class SettingsPage(ctk.CTkFrame):
         self._sync_record_text()
         self.var_logfile.set(bool(self.app.cfg.get("log_to_file", True)))
         self.var_keepdays.set(str(self.app.cfg.get("data_keep_days", 3)))
+        self.var_match_threshold.set(
+            str(self.app.cfg.get("match_threshold", cfg_mod.DEFAULT_MATCH_THRESHOLD)))
         self._sync_logfile_text()
         for loc, key, *_ in self.SPEED_FIELDS:
             if key in self.speed_vars:

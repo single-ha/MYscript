@@ -557,7 +557,7 @@ class CalibrateDialog(ctk.CTkToplevel):
             scene = win_mod.grab(rect)
             if scene is None:
                 return
-            hits = vision.match_multi(scene, crop, 0.8, nms_iou=0.05, max_hits=32)
+            hits = vision.match_multi(scene, crop, cfg_mod.match_threshold(self.cfg), nms_iou=0.05, max_hits=32)
             if not hits:
                 return
             # 合并同格：横距 < 1/3 列宽、纵距 < 半屏画高算同一格（一个卡面可能出两个紧邻峰值）

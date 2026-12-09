@@ -449,8 +449,8 @@ class WeeklyBaseTask(Task):
     # ---- 找卡片 → 点「参加」：返回 "join_clicked" / "completed" / "abort_no_card" / "abort_no_join" / "stopped" ----
     def _find_card_once(self, ctx, rec, list_region, loop, regions, threshold):
         tpl = self.flags.get("card")
-        card_cut = float(loop.get("card_match_threshold", 0.0))
-        card_cut = card_cut if card_cut > 0.0 else threshold
+        # 找活动卡片直接用全局识别阈值（原「卡片专属阈值 card_match_threshold」已并入全局阈值）。
+        card_cut = threshold
 
         def grab_rect():
             return (ctx.window.region_to_screen_rect(list_region)

@@ -84,10 +84,7 @@ class LoginConfig(ctk.CTkFrame):
         self.var_enter = self._num_row(
             card, 8, "等进入游戏（秒）", "enter_game_wait_sec", 300,
             "点完「进入游戏」后等这个号真正进游戏的上限（按商城图标判定主界面）。")
-        self.var_threshold = self._num_row(
-            card, 9, "匹配阈值", "match_threshold", 0.85,
-            "越高越严格：认按钮/账号卡片更准但可能漏；越低越宽松、易误认。建议 0.85~0.92。")
-        ctk.CTkFrame(card, fg_color="transparent", height=14).grid(row=10, column=0, sticky="ew")
+        ctk.CTkFrame(card, fg_color="transparent", height=14).grid(row=9, column=0, sticky="ew")
 
         self.refresh()
 
@@ -149,7 +146,6 @@ class LoginConfig(ctk.CTkFrame):
         self.var_step.set(str(loop.get("step_timeout_sec", 30)))
         self.var_cold.set(str(loop.get("first_client_ready_sec", 180)))
         self.var_enter.set(str(loop.get("enter_game_wait_sec", 300)))
-        self.var_threshold.set(str(loop.get("match_threshold", 0.85)))
         _ready, txt, color = self._status(tc)
         self.lbl_calib.configure(text=txt, text_color=color)
 
@@ -214,16 +210,12 @@ class LoginConfig(ctk.CTkFrame):
         var = {"client_launch_timeout_sec": self.var_launch,
                "step_timeout_sec": self.var_step,
                "first_client_ready_sec": self.var_cold,
-               "enter_game_wait_sec": self.var_enter,
-               "match_threshold": self.var_threshold}[key]
+               "enter_game_wait_sec": self.var_enter}[key]
         try:
             val = float(var.get())
         except (TypeError, ValueError):
             val = float(default)
-        if key == "match_threshold":
-            val = min(0.99, max(0.5, val))
-        else:
-            val = max(1.0, val)
+        val = max(1.0, val)
 
         def _m(tc):
             tc.setdefault("loop", {})[key] = val

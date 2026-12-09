@@ -32,6 +32,7 @@ import random
 from . import vision
 from . import window as win_mod
 from . import scan
+from .config import match_threshold
 from .input import CLICK_DELAY
 
 # 动作声明式步骤序列：每个动作 = 点开物品(open) → 逐步点序列按钮(steps) → 收尾(close)。
@@ -116,7 +117,7 @@ class InventoryOrganizer:
         self.dry_run = dry_run
         self.loop = self.ob.get("loop", {})
         self.regions = self.ob.get("regions", {})
-        self.threshold = self.loop.get("match_threshold", 0.85)
+        self.threshold = match_threshold(self.cfg)   # 全局唯一识别阈值（默认 0.9）
         items = [it for it in self.ob.get("items", []) if it.get("template")]
         self._item_tpls = [(it, vision.load_template(it.get("template"))) for it in items]
         self._item_tpls = [(it, t) for it, t in self._item_tpls if t is not None]

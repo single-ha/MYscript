@@ -9,6 +9,7 @@
     "hotkey_stop": "ctrl+alt+F12",
     "failsafe_corner": "top_right",
     "appearance": "dark",
+    "match_threshold": 0.9,
     "debug_log": false,
     "log_to_file": true,
     "log_keep_files": 20,
@@ -215,7 +216,7 @@
                 "refresh_interval_sec": 0.2,
                 "shelf_load_wait_sec": 1.2,
                 "shelf_load_min_sec": 0.15,
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "after_buy_cooldown_sec": 2.0,
                 "confirm_timeout_sec": 1.5
             },
@@ -255,7 +256,7 @@
                 "refresh_interval_sec": 0.2,
                 "shelf_load_wait_sec": 1.2,
                 "shelf_load_min_sec": 0.15,
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "ocr_threshold": 0.5,
                 "after_buy_cooldown_sec": 2.0,
                 "confirm_timeout_sec": 1.5,
@@ -281,7 +282,7 @@
         "treasure_map": {
             "loop": {
                 "time_limit_min": 30,
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "tick_interval_sec": 0.6,
                 "still_diff": 8.0,
                 "collect_idle_sec": 4.0,
@@ -329,7 +330,7 @@
         "escort": {
             "loop": {
                 "time_limit_min": 30,
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "tick_interval_sec": 0.5,
                 "max_escorts": 3,
                 "done_idle_sec": 6.0,
@@ -371,7 +372,7 @@
         "secret_realm": {
             "loop": {
                 "time_limit_min": 30,
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "max_runs": 1,
                 "tick_interval_sec": 0.5,
                 "dialog_timeout_sec": 30,
@@ -430,7 +431,7 @@
         "teaming": {
             "captain_index": 0,
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "tick_interval_sec": 0.5,
                 "form_timeout_sec": 180,
                 "create_timeout_sec": 15,
@@ -481,7 +482,7 @@
         },
         "organize_bag": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "open_item_click": "right",
                 "action_settle_sec": 0.4,
                 "confirm_timeout_sec": 6,
@@ -543,7 +544,7 @@
         },
         "guild_checkin": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "step_timeout_sec": 30
             },
             "regions": {
@@ -556,7 +557,7 @@
         },
         "activity_reward": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "step_timeout_sec": 30
             },
             "regions": {
@@ -572,7 +573,7 @@
         },
         "guaguale": {
             "loop": {
-                "match_threshold": 0.85,
+                "match_threshold": 0.9,
                 "step_timeout_sec": 20,
                 "festival_wait_sec": 4,
                 "reward_icon_wait_sec": 6,
@@ -596,8 +597,7 @@
         },
         "dungeon": {
             "loop": {
-                "match_threshold": 0.85,
-                "card_match_threshold": 0.9,
+                "match_threshold": 0.9,
                 "npc_dialog_sec": 60,
                 "step_timeout_sec": 30,
                 "entry_skip_sec": 60,

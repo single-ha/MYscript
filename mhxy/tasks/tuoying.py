@@ -28,6 +28,7 @@ import time
 
 from ..core import scribble
 from ..core import vision
+from ..core.config import match_threshold
 from .base import Task, register
 
 _NS = "tuoying"
@@ -249,7 +250,7 @@ class TuoyingTask(Task):
             gone = self._confirmed_gone(ctx, title_tpl, win_rect, loop,
                                         confirm_sec=confirm_sec, upload_timeout=upload_timeout)
             return "closed" if gone is True else "timeout"
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
         cap = loop.get("tuoying_state_max_sqdiff", 0.06)
         ready_sec = loop.get("tuoying_ready_sec", 10.0)
         deadline = time.time() + ready_sec
@@ -305,7 +306,7 @@ class TuoyingTask(Task):
             return False
         if timeout is None:
             timeout = loop.get("tuoying_upload_sec", 6.0)
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
         deadline = time.time() + timeout
         while not ctx.should_stop():
             scene = ctx.window.grab_screen(win_rect)
@@ -326,7 +327,7 @@ class TuoyingTask(Task):
         没标「界面标题」模板 → 返回 None（无法确认，调用方走固定等待兜底）。"""
         if title_tpl is None:
             return None
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
         last_seen = time.time()
         no_gone_since = None
         deadline = time.time() + upload_timeout + confirm_sec
@@ -351,7 +352,7 @@ class TuoyingTask(Task):
         没标标题模板 → 无法判定，直接返回 True。"""
         if title_tpl is None:
             return True
-        threshold = loop.get("match_threshold", 0.85)
+        threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
         deadline = None if timeout is None else time.time() + timeout
         while not ctx.should_stop():
             cur = ctx.window.grab_screen(win_rect)

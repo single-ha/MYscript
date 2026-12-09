@@ -155,7 +155,7 @@ class GuagualeTask(Task):
         n_rows = max(1, int((h + gap - 1) // gap)) if h else 1
         return {"state": S_READY, "t_state": time.time(),
                 "ready_tries": 0, "ready_max": max(1, int(loop.get("ready_max", 3))),
-                "threshold": float(loop.get("match_threshold", 0.85)),
+                "threshold": float(loop.get("match_threshold", 0.9)),
                 "timeout": float(loop.get("step_timeout_sec", 20)),
                 "festival_wait": float(loop.get("festival_wait_sec", 4)),
                 "claim_wait": 30.0,            # 点完节日奖励后等「领取节日奖励」按钮出现多久（硬编码，不开放配置）

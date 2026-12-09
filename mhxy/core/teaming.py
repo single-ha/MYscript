@@ -35,7 +35,7 @@ from . import vision
 from . import window as win_mod
 from . import rotation
 from . import scan
-from .config import CAPTURES_DIR
+from .config import CAPTURES_DIR, match_threshold
 from .input import TEAM_CLICK_DELAY
 
 
@@ -106,7 +106,7 @@ class TeamFormation:
         self.dry_run = dry_run
         self.loop = self.team_cfg.get("loop", {})
         self.regions = self.team_cfg.get("regions", {})
-        self.threshold = self.loop.get("match_threshold", 0.85)
+        self.threshold = match_threshold(self.cfg)   # 全局唯一识别阈值（默认 0.9）
         self.tpl = self._load_templates(self.team_cfg)
         self.member_count = sum(1 for _, r in assignments if r == self.ROLE_MEMBER)
         # 共享握手标志（编排器持有，号与号之间据此同步时序）

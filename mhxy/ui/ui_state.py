@@ -28,13 +28,13 @@ from ..core import input as input_mod
 from ..core import vision
 
 
-def is_present(scene, flags, flag_key, threshold):
+def is_present(scene, flags, flag_key, threshold=None):
     """判断「标志模板是否出现在场景里」（如 battle_flag 战斗标志），任务级通用的 _present。
 
     scene: 窗口截图（BGR ndarray），可为 None。
     flags: 任务用 _load_flags 加载好的标志模板字典（key → 已加载模板，可为 None）。
     flag_key: 标志名（战斗标识等用共享键 battle_flag，模板在 tasks.shared.templates）。
-    threshold: 模板匹配相似度门槛（各任务 loop.match_threshold，默认 0.85）。
+    threshold: 模板匹配相似度门槛；不传=全局默认（cfg["match_threshold"]，0.9）。
 
     返回：
       True  = 场景里找到该标志模板（如正在战斗）
@@ -49,15 +49,17 @@ def is_present(scene, flags, flag_key, threshold):
     tpl = flags.get(flag_key)
     if tpl is None:
         return False
+    if threshold is None:
+        threshold = cfg_mod.DEFAULT_MATCH_THRESHOLD
     return vision.match(scene, tpl, threshold) is not None
 
 
-def is_main_screen(cfg, window, threshold=0.8, region=None):
+def is_main_screen(cfg, window, threshold=None, region=None):
     """判断「当前界面是否主界面」：能在窗口画面里找到商城图标（tasks.shared.templates.shop_icon）即主界面。
 
     cfg: 整份配置（App.cfg / TaskContext.cfg）。
     window: core/window.GameWindow 实例（要已 locate/bind 到一个窗口）。
-    threshold: 模板匹配相似度门槛（默认 0.8）。
+    threshold: 模板匹配相似度门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
     region: 可选窗口内 [x,y,w,h]——只在那一块里找（不传=整窗找）。
     area: 同一窗口里活动列表区等地方不可能出商城图标时，可传小区域加速。
 
@@ -66,6 +68,8 @@ def is_main_screen(cfg, window, threshold=0.8, region=None):
       False = 没找到（但商城图标已标定、读取/抓图正常）→ 非主界面
       None  = 无法判断（未标定商城图标 / 窗口没定位 / 抓图失败）——调用方自行兜底，别当「不是主界面」处理。
     """
+    if threshold is None:
+        threshold = cfg_mod.match_threshold(cfg)
     try:
         shared = ((cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
         tpl_path = (shared.get("templates") or {}).get("shop_icon")
@@ -85,14 +89,18 @@ def is_main_screen(cfg, window, threshold=0.8, region=None):
     return vision.match(scene, tpl, threshold) is not None
 
 
-def find_popup_close(cfg, window, threshold=0.85):
+def find_popup_close(cfg, window, threshold=None):
     """弹窗守卫的探测原语：在当前窗口画面里找活动/公告弹窗右上角的「×」关闭按钮
     （tasks.shared.templates.popup_close，可选共享模板，在「任务配置」页「全局共享标定」卡里标）。
+
+    threshold: 模板匹配相似度门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
 
     返回：命中 = 按钮中心的【屏幕绝对坐标】(cx, cy)；未命中/不可用 = None。
     未标模板 / 窗口未定位 / 抓图失败 一律返回 None——调用方（base._defuse_popup）据此静默跳过，
     绝不当作「有弹窗」去按 Esc 乱来（和 is_main_screen 的 None 语义一致）。
     """
+    if threshold is None:
+        threshold = cfg_mod.match_threshold(cfg)
     try:
         shared = ((cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
         tpl_path = (shared.get("templates") or {}).get("popup_close")
@@ -116,13 +124,17 @@ def find_popup_close(cfg, window, threshold=0.85):
     return (rect[0] + int(cx), rect[1] + int(cy))
 
 
-def find_shared_template(cfg, window, key, threshold=0.85):
+def find_shared_template(cfg, window, key, threshold=None):
     """在当前窗口画面里找 tasks.shared.templates[key] 模板（如红/蓝补充守卫的
     hpmp_popup「补充弹窗标识」/ hpmp_shop_flag「直购界面标识」/ gg_next「确定」/ buy_button「购买」）。
+
+    threshold: 模板匹配相似度门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
 
     只【找】不点：命中返回按钮中心的【屏幕绝对坐标】(cx, cy)；未标模板 / key 为空 /
     窗口没定位 / 抓图失败 / 未命中 一律返回 None，语义与 find_popup_close 一致，交调用方决定点不点。
     """
+    if threshold is None:
+        threshold = cfg_mod.match_threshold(cfg)
     try:
         shared = ((cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
         tpl_path = (shared.get("templates") or {}).get(key)
@@ -146,15 +158,19 @@ def find_shared_template(cfg, window, key, threshold=0.85):
     return (rect[0] + int(cx), rect[1] + int(cy))
 
 
-def find_panel_close(cfg, window, threshold=0.85):
+def find_panel_close(cfg, window, threshold=None):
     """找「面板关闭按钮」的探测原语：在当前窗口画面里找背包/商城/人物信息等面板右上角的「×」
     （tasks.shared.templates.panel_close，可选共享模板，在「任务配置」页「全局共享标定」卡里标）。
+
+    threshold: 模板匹配相似度门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
 
     只【找】不点：命中返回按钮中心的【屏幕绝对坐标】(cx, cy)；未命中/不可用一律 None
     （未标模板 / 窗口没定位 / 抓图失败），语义与 find_popup_close 一致，交调用方决定点不点。
     点击与点击后的等待留在调用方——各任务有自己的急停可打断睡眠（_interruptible_sleep /
     _sleep），共享层不该用不可打断的 time.sleep 卡住急停。
     """
+    if threshold is None:
+        threshold = cfg_mod.match_threshold(cfg)
     try:
         shared = ((cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
         tpl_path = (shared.get("templates") or {}).get("panel_close")
@@ -178,7 +194,7 @@ def find_panel_close(cfg, window, threshold=0.85):
     return (rect[0] + int(cx), rect[1] + int(cy))
 
 
-def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=0.8):
+def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=None):
     """确保回到主界面：已在主界面直接返回 True，否则交替「按 ESC」与「鼠标右键」关面板直到回主界面。
 
     有的界面按 ESC 关不掉（部分面板/弹窗只认右键取消），故两种关闭方式交替尝试，覆盖更全。
@@ -187,7 +203,7 @@ def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=0.8):
     window: core/window.GameWindow 实例。
     max_tries: 最多尝试几轮（ESC、右键各算一轮）还回不去就当失败（默认 6）。
     settle: 每次操作后等画面落定的秒数。
-    threshold: 主界面判定门槛（透传 is_main_screen，默认 0.8）。
+    threshold: 主界面判定门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
 
     返回：
       True  = 已回主界面（含一开始就在）
@@ -195,6 +211,8 @@ def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=0.8):
       None  = 无法判断（shop_icon 未标定 / 窗口没定位 / 抓图失败）——与 is_main_screen 一致，
               不去盲操作，交调用方兜底。
     """
+    if threshold is None:
+        threshold = cfg_mod.match_threshold(cfg)
     mouse = input_mod.Mouse()
     for i in range(max(1, max_tries)):
         st = is_main_screen(cfg, window, threshold=threshold)
