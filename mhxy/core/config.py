@@ -70,6 +70,13 @@ DAILY_ACTIVITY_TAB_TPL_KEY = "daily_activity_tab"
 # （比逐层按 Esc 更可靠——直接点面板自己的关闭按钮，不会误关别的层）
 # 不进 SHARED_TPL_KEYS（不叠加进各任务 templates）：与 popup_close 一样直接读 tasks.shared.templates。
 PANEL_CLOSE_TPL_KEY = "panel_close"
+# 「返回主界面」专用关闭按钮（存 tasks.shared.templates.back_close，公共标定，可选、可多张）：
+# 游戏里各种面板/弹窗的「×」样式不止一种，故这里用【列表】存多张模板（标定时可反复框选追加），
+# ui_state.back_to_main_screen 每轮先在画面里找它们，命中就点掉，没命中才退回 Esc/右键。
+# 与 popup_close（弹窗守卫用）/panel_close（收尾关面板用）分开：这里专给"逐层返回主界面"用。
+# 值形如 ["templates/tm_back_close.png", "templates/tm_back_close_2.png"]；未标为 None。
+# 不进 SHARED_TPL_KEYS（不叠加进各任务 templates）：ui_state 直接读 tasks.shared.templates。
+BACK_CLOSE_TPL_KEY = "back_close"
 # 挖宝「使用」按钮（存 tasks.shared.templates.flag_next_map，在「任务配置」页「全局共享标定」里标定）：
 # 挖完藏宝图后游戏自动弹出的「使用」按钮，宝图靠它续挖（必标）。原在宝图任务自身标定里标，
 # 2026-11-01 统一移到公共标定：标一次进 tasks.shared，task_config 叠加注入各任务 templates，
@@ -129,7 +136,8 @@ SHARED_TPL_LABELS = {"battle_flag": "战斗界面标志", "clock": "小闹钟(�
                       "activity_ui_flag": "活动界面标志",
                       DAILY_ACTIVITY_TAB_TPL_KEY: "日常活动标签",
                       POPUP_CLOSE_TPL_KEY: "弹窗关闭按钮(×)",
-                      PANEL_CLOSE_TPL_KEY: "面板关闭按钮(×)"}
+                      PANEL_CLOSE_TPL_KEY: "面板关闭按钮(×)",
+                      BACK_CLOSE_TPL_KEY: "返回主界面关闭按钮(×)"}
 # 共享模板键常量（用于标定对话框与配置卡片计数对齐）
 JOIN_DONE_TPL_KEY = "join_done"
 # 需要把共享模板叠加进任务 templates 的键（战斗标识 + 小闹钟 + 挖宝「使用」按钮 + 抓鬼确定/提醒取消
@@ -137,6 +145,20 @@ JOIN_DONE_TPL_KEY = "join_done"
 # calibrate_dialog._save 写任务命名空间时会剥掉这些键防止回写冗余。
 SHARED_TPL_KEYS = (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY,
                    GG_NEXT_TPL_KEY, GG_CANCEL_TPL_KEY, JOIN_BUTTON_TPL_KEY)
+
+# 值可存多张模板（列表）的共享模板键：标定时反复框选追加，运行时逐张匹配、命中任一即用。
+# 目前只有「返回主界面关闭按钮」——游戏里各种×样式差异大，一张认不全。
+MULTI_TPL_KEYS = (BACK_CLOSE_TPL_KEY,)
+
+
+def tpl_paths(value):
+    """把模板配置值规范成路径列表：None→[]、str→[str]、list/tuple→原样（过滤空值）。
+    兼容单张（字符串）与多张（列表）两种存法，供标定/匹配共用。"""
+    if not value:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value if v]
+    return [str(value)]
 
 # 周常（门派闯关/海底世界/迷魂塔）per-task 模板键都是通用的
 # card/join/confirm/enter/claim_task，若只按键名落盘 templates/tm_<key>.png 会让三任务共用
@@ -915,6 +937,7 @@ DEFAULT_CONFIG = {
                 "activity_ui_flag": None, # 活动界面标志（可选，发 open_activity 后等它出现再翻找卡片）
                 "daily_activity_tab": None, # 日常活动标签（可选，活动界面顶部的「日常活动」标签页）
                 "panel_close": None,     # 面板关闭按钮（可选，背包/商城/人物信息面板右上角「×」）
+                "back_close": None,      # 返回主界面关闭按钮（可选，可标多种样式）：列表存多张，返回主界面时优先点它，没命中再 Esc/右键
                 "gg_next": None,         # 抓鬼「确定」按钮（抓鬼必标）：「是否继续」弹窗里点它寻路回 NPC 领下一轮，也是本轮结束信号；红/蓝补充守卫第 1 步复用
                 "hpmp_popup": None,      # 红/蓝不足「补充」弹窗标识（可选）：认出它=走「点确定→进购买界面」老形态；与 hpmp_shop_flag 至少标一个
                 "hpmp_shop_flag": None,  # 红/蓝不足【直接弹购买界面】的标识（可选）：认出它=跳过确定直接点购买；不能只凭通用购买按钮触发

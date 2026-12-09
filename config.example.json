@@ -206,6 +206,7 @@
                 "flag_next_map": "templates/tm_flag_next_map.png",
                 "shop_icon": "templates/tm_shop_icon.png",
                 "activity_icon": "templates/tm_activity_icon.png",
+                "back_close": null,
                 "hpmp_shop_flag": null,
                 "hp_potion": null,
                 "mp_potion": null

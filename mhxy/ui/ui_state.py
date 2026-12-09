@@ -7,9 +7,10 @@
     （商城/活动图标在「任务配置」页「全局共享标定」卡里标，tasks.shared.templates，见 MAIN_ICON_TPL_KEYS）。
   · is_present()——「标志是否在画面里」判定：任务级通用（如 battle_flag 战斗标志），
     运镖/宝图/秘境等都共用这一份，不再各任务复制 _present。
-  · back_to_main_screen()——「确保回到主界面」：已在主界面直接返回，否则交替「按 ESC」与
-    「鼠标右键」关面板直到回主界面（有的界面只认右键取消、ESC 关不掉）；回不去/无法判断时
-    返回 False/None 交调用方兜底。
+  · back_to_main_screen()——「确保回到主界面」：已在主界面直接返回，否则每轮先在画面里找
+    「返回主界面关闭按钮」(tasks.shared.templates.back_close，可标多种×样式) 认出就点掉；
+    没认出才交替「按 ESC」与「鼠标右键」关面板直到回主界面（有的界面只认右键取消、ESC 关不掉）；
+    回不去/无法判断时返回 False/None 交调用方兜底。
 
 用法（任务内）：
     from ..ui import ui_state
@@ -129,21 +130,19 @@ def find_shared_template(cfg, window, key, threshold=None):
     hpmp_popup「补充弹窗标识」/ hpmp_shop_flag「直购界面标识」/ gg_next「确定」/ buy_button「购买」）。
 
     threshold: 模板匹配相似度门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
-
-    只【找】不点：命中返回按钮中心的【屏幕绝对坐标】(cx, cy)；未标模板 / key 为空 /
-    窗口没定位 / 抓图失败 / 未命中 一律返回 None，语义与 find_popup_close 一致，交调用方决定点不点。
+    值可以是单张（字符串）或【多张】（列表，如 back_close 多种×样式）：多张时逐张匹配，
+    命中任意一张即返回。只【找】不点：命中返回按钮中心的【屏幕绝对坐标】(cx, cy)；
+    未标模板 / key 为空 / 窗口没定位 / 抓图失败 / 未命中 一律返回 None，语义与 find_popup_close 一致。
     """
     if threshold is None:
         threshold = cfg_mod.match_threshold(cfg)
     try:
         shared = ((cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
-        tpl_path = (shared.get("templates") or {}).get(key)
+        tpl_val = (shared.get("templates") or {}).get(key)
     except AttributeError:
         return None
-    if not tpl_path:
-        return None
-    tpl = vision.load_template(tpl_path)
-    if tpl is None:
+    paths = cfg_mod.tpl_paths(tpl_val)
+    if not paths:
         return None
     rect = window.rect()
     if rect is None:
@@ -151,11 +150,16 @@ def find_shared_template(cfg, window, key, threshold=None):
     scene = window.grab_screen(rect)
     if scene is None:
         return None
-    hit = vision.match(scene, tpl, threshold)
-    if hit is None:
-        return None
-    cx, cy, _score = hit
-    return (rect[0] + int(cx), rect[1] + int(cy))
+    for tpl_path in paths:
+        tpl = vision.load_template(tpl_path)
+        if tpl is None:
+            continue
+        hit = vision.match(scene, tpl, threshold)
+        if hit is None:
+            continue
+        cx, cy, _score = hit
+        return (rect[0] + int(cx), rect[1] + int(cy))
+    return None
 
 
 def find_panel_close(cfg, window, threshold=None):
@@ -194,16 +198,21 @@ def find_panel_close(cfg, window, threshold=None):
     return (rect[0] + int(cx), rect[1] + int(cy))
 
 
-def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=None):
-    """确保回到主界面：已在主界面直接返回 True，否则交替「按 ESC」与「鼠标右键」关面板直到回主界面。
+def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=None,
+                        close_threshold=None):
+    """确保回到主界面：已在主界面直接返回 True，否则每轮先找「返回主界面关闭按钮」点掉，
+    没找到才交替「按 ESC」与「鼠标右键」关面板，直到回主界面。
 
-    有的界面按 ESC 关不掉（部分面板/弹窗只认右键取消），故两种关闭方式交替尝试，覆盖更全。
+    「返回主界面关闭按钮」= tasks.shared.templates.back_close（公共标定，可标多种×样式）。
+    认出任意一张 × 就点它（比 Esc/右键更精准，不会误关别的层）；没标/没认出才退回 Esc/右键
+    （有的界面按 ESC 关不掉，部分面板只认右键，故两种关闭方式仍交替尝试）。
 
     cfg: 整份配置（透传给 is_main_screen）。
     window: core/window.GameWindow 实例。
-    max_tries: 最多尝试几轮（ESC、右键各算一轮）还回不去就当失败（默认 6）。
+    max_tries: 最多尝试几轮还回不去就当失败（默认 6）。
     settle: 每次操作后等画面落定的秒数。
     threshold: 主界面判定门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
+    close_threshold: back_close 模板匹配门槛；不传=全局阈值 cfg["match_threshold"]（0.9）。
 
     返回：
       True  = 已回主界面（含一开始就在）
@@ -213,6 +222,8 @@ def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=None):
     """
     if threshold is None:
         threshold = cfg_mod.match_threshold(cfg)
+    if close_threshold is None:
+        close_threshold = cfg_mod.match_threshold(cfg)
     mouse = input_mod.Mouse()
     for i in range(max(1, max_tries)):
         st = is_main_screen(cfg, window, threshold=threshold)
@@ -220,8 +231,14 @@ def back_to_main_screen(cfg, window, max_tries=6, settle=0.6, threshold=None):
             return True
         if st is None:
             return None
-        # 不在主界面 → 交替按 ESC / 右键关掉当前面板一层，等画面落定再判
-        if i % 2 == 0:
+        # 优先：找「返回主界面关闭按钮」（可多种样式），认出就点掉，不再盲按 Esc/右键
+        point = find_shared_template(cfg, window, cfg_mod.BACK_CLOSE_TPL_KEY,
+                                     threshold=close_threshold)
+        if point is not None:
+            mouse.human_move(point[0], point[1])
+            mouse.click(point[0], point[1])
+        # 没认出关闭按钮 → 退回原来的「交替按 ESC / 右键」关掉一层
+        elif i % 2 == 0:
             mouse.press_key("esc")
         else:
             rect = window.rect()

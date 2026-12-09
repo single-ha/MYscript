@@ -20,8 +20,8 @@ from .roi_overlay import select_roi_on_screen
 from ..core import config as cfg_mod
 from ..core import window as win_mod
 from ..core import vision
-from ..core.config import (EXCLUSIVE_SHARED_REGIONS,
-                           SHARED_REGION_KEYS, SHARED_TPL_KEYS)
+from ..core.config import (EXCLUSIVE_SHARED_REGIONS, MULTI_TPL_KEYS,
+                           SHARED_REGION_KEYS, SHARED_TPL_KEYS, tpl_paths)
 from ..core.teaming import TEAM_CALIBRATION
 from ..tasks import get_task
 from ..tasks.dungeon_base import DUNGEON_CALIBRATION
@@ -86,6 +86,8 @@ _VIRTUAL_SPECS = {
             ("activity_ui_flag", "活动界面标志", "(可选)「活动」界面打开后独有的画面元素（如活动面板标题/顶栏）。标了它，脚本发完「打开活动」快捷键后会先等这个标志出现、确认界面真的弹好了，再开始滚轮翻找活动卡片——避免界面没弹到位就空翻。不标=沿用原先的固定等待时长。所有任务共用。", True),
             ("daily_activity_tab", "日常活动标签", "(可选)活动界面顶部的「日常活动」标签页。打开活动界面后先点它切到日常列表，再找卡片。不标=直接在当前列表找卡片（兼容旧版）。", True),
             ("panel_close", "面板关闭按钮(×)", "(可选)背包/商城/人物信息等面板右上角的「×」关闭按钮。收尾关背包时（宝图挖完藏宝图后、整理背包跑完后）点它回主界面——直接点面板自己的关闭按钮，比逐层按 Esc 更可靠、不会误关别的层；红/蓝补充购买完也用它关购买窗口（找不到则按 Esc 兜底）。不标=沿用按 Esc 回主界面的旧方式。所有任务共用。", True),
+            ("back_close", "返回主界面关闭按钮(×)", "(可选·可标多张)各种面板/弹窗右上角的「×」。脚本「返回主界面」时先在画面里找它：命中就点掉、没命中才退回按 Esc / 右键。"
+             "游戏里不同界面的×样式常常不同，所以这里可以【反复点「＋ 框选添加」标多张】，运行时逐张匹配、认出任意一张即可。不标=沿用原 Esc/右键逐层返回。所有任务共用。", True),
         ],
         "watchlist": False,
     }),
@@ -537,6 +539,47 @@ class CalibrateDialog(ctk.CTkToplevel):
         if key in ("entry_common", "entry_xiashi"):
             self._verify_card_tpl(key, crop)
 
+    def _calibrate_multi_template(self, key, name):
+        """多张模板键（如 back_close）追加标定：每点一次框一张、追加进列表，不清掉已标的。
+        落盘文件名在 templates/tm_<key>.png 基础上依次加 _2、_3…，避免互相覆盖。"""
+        vals = tpl_paths(self.tc.get("templates", {}).get(key))
+        rel, crop = self._grab_roi(
+            f"框选「{name}」第 {len(vals) + 1} 张（会裁下来存成模板图）", with_crop=True)
+        if rel is None:
+            return
+        if crop is None or crop.size == 0:
+            self._toast("截图失败，请重试。", T.DANGER)
+            return
+        base_rel = cfg_mod.task_template_rel(self.task_name, key)
+        candidate = base_rel
+        if candidate in vals:
+            root = base_rel[:-4] if base_rel.lower().endswith(".png") else base_rel
+            n = 2
+            while f"{root}_{n}.png" in vals:
+                n += 1
+            candidate = f"{root}_{n}.png"
+        if not vision.save_image(candidate, crop):
+            self._toast("保存模板图失败。", T.DANGER)
+            return
+        vision.clear_template_cache()
+        vals.append(candidate)
+        self.tc.setdefault("templates", {})[key] = vals
+        self._save()
+        self._refresh()
+        self._toast(f"已添加模板 {name}（共 {len(vals)} 张）", T.SUCCESS)
+
+    def _remove_multi_template(self, key, idx):
+        """删掉多张模板键里的第 idx 张（只改配置，不删磁盘图片，避免误删共用文件）。"""
+        vals = tpl_paths(self.tc.get("templates", {}).get(key))
+        if not (0 <= idx < len(vals)):
+            return
+        removed = vals.pop(idx)
+        tpls = self.tc.setdefault("templates", {})
+        tpls[key] = vals if vals else None
+        self._save()
+        self._refresh()
+        self._toast(f"已删除一张模板（剩 {len(vals)} 张）：{removed}", T.TEXT_DIM)
+
     def _verify_card_tpl(self, key, crop):
         """「副本卡模板独特性」自检：把刚裁的模板在当前活动面板上扫一遍，若 ≥2 个格子都 ≥0.8，
         说明框到公共UI（曾因此误点运镖），当场改框卡上【独有图案】。只告警、不强制回退。"""
@@ -663,16 +706,35 @@ class CalibrateDialog(ctk.CTkToplevel):
         for w in self.template_grid.winfo_children():
             w.destroy()
         saved = self.tc.get("templates", {})
-        for i, (key, name, desc, *_x) in enumerate(self.spec.get("templates", [])):
-            r, col = divmod(i, self.n_cols)
+        cell = 0                       # 多张模板会占多格，故用累计格位而非 enumerate 序号
+        for item in self.spec.get("templates", []):
+            key, name, desc = item[0], item[1], item[2]
+            optional = bool(len(item) > 3 and item[3])
+            if key in MULTI_TPL_KEYS:
+                # 多张模板键（如 back_close）：每张一个卡片（可单删）+ 末尾一张「＋ 框选添加」
+                paths = tpl_paths(saved.get(key))
+                for j, rel in enumerate(paths):
+                    r, col = divmod(cell, self.n_cols); cell += 1
+                    thumb = load_thumb(rel, self._thumbs, max_h=46)
+                    self._thumb_card(self.template_grid, r, col,
+                                     name=f"{name} #{j + 1}", thumb=thumb,
+                                     has_path=True, rel=rel, btn_text="删除", danger_btn=True,
+                                     btn_cmd=lambda k=key, idx=j: self._remove_multi_template(k, idx))
+                r, col = divmod(cell, self.n_cols); cell += 1
+                self._thumb_card(self.template_grid, r, col,
+                                 name=f"{name}（可多标）", thumb=None,
+                                 has_path=False, rel=None, btn_text="＋ 框选添加",
+                                 btn_cmd=lambda k=key, n=name: self._calibrate_multi_template(k, n),
+                                 optional=optional)
+                continue
+            r, col = divmod(cell, self.n_cols); cell += 1
             rel = saved.get(key)
             thumb = load_thumb(rel, self._thumbs, max_h=46) if rel else None
-            btn_cmd = (lambda k=key, n=name: self._calibrate_template(k, n))
             self._thumb_card(self.template_grid, r, col, name=name,
                              thumb=thumb, has_path=bool(rel), rel=rel,
                              btn_text=("重新标定" if thumb is not None else "去标定"),
-                             btn_cmd=btn_cmd,
-                             optional=bool(len(_x) and _x[0]))
+                             btn_cmd=lambda k=key, n=name: self._calibrate_template(k, n),
+                             optional=optional)
 
     # ---- 装备缩略图画廊（watchlist）----
     def _render_watchlist(self):

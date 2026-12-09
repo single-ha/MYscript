@@ -187,7 +187,8 @@ mhxy/
                           共享命名空间 tasks.tuoying（原在通用页公共标定，迁到这里）
     pages/tools.py      工具分类页（Tab: 商城(抢关注) / 整理背包 / 拓印）
     ui_state.py         界面状态判定（与玩法无关）：is_main_screen 主界面判定 + is_present 标志判定（战斗标识等）；
-                          back_to_main_screen 逐层 ESC 回主界面 + find_popup_close（弹窗守卫「×」）/
+                          back_to_main_screen 返回主界面（每轮先找 back_close「返回主界面关闭按钮」认出就点，
+                          没认出才退回逐层 ESC/右键）+ find_popup_close（弹窗守卫「×」）/
                           find_panel_close（共享面板关闭按钮「×」，宝图/整理背包收尾共用，只找不点）
 ```
 
@@ -354,6 +355,10 @@ mhxy/
   `EXCLUSIVE_SHARED_REGIONS` + `SHARED_TPL_KEYS`），两者读库均经 `task_config` 合并。
   **拓印临摹资产已不在共享里**：标定迁到「工具」页「拓印」（存 `tasks.tuoying`，见上「拓印」条），各任务不重复列出、不参与就绪。
   ⚠ 标定对话框写共享键走 `tasks.shared`、绝不回写任务自身命名空间（`ui/calibrate_dialog.py` 的 `_target_regions`/`_save` 只看 `EXCLUSIVE_SHARED_REGIONS`）；先补共享标定时让旧任务自带值兜底。
+  **返回主界面关闭按钮**：可选共享模板 `back_close`（各种面板/弹窗右上角「×」，同在此标；不进 `SHARED_TPL_KEYS`、不叠加、不参与就绪）。
+  游戏里×样式不止一种，故它用**列表存多张模板**（标定对话框里反复「＋ 框选添加」追加，`core/config.MULTI_TPL_KEYS` 标记多值键，
+  `core/config.tpl_paths()` 统一把单张/多张规范成路径列表）；`ui_state.back_to_main_screen` 每轮先 `find_shared_template` 逐张匹配，
+  命中任一就点掉，没命中才退回原「ESC/右键」交替，`shop_icon` 判不出主界面时仍返回 None 不盲操作。
   **弹窗守卫**：可选共享模板 `popup_close`（活动/公告弹窗右上角「×」，同在此标；不进 `SHARED_TPL_KEYS`、不叠加、不参与就绪）。
   守卫挂在 `base.Task._interruptible_sleep`（节流 `popup_guard.interval_sec`，顶层配置），对**当前前台**窗口截图找 `×`→拟人点掉；
   同一弹窗连点 `max_clicks` 次不消失 → Esc 兜底（`esc_fallback`+`max_esc` 封顶）→ 告警放弃。多开绝不在后台号点（`window.is_foreground` 门控）；

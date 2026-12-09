@@ -12,7 +12,8 @@ from ..common import (Card, bind_wraplength, load_thumb, optional_regions,
                       optional_templates, required_regions, required_templates)
 from ...core import config as cfg_mod
 from ...core.runner import TaskRunner
-from ...core.config import (ACTIVITY_UI_TPL_KEY, BATTLE_FLAG_TPL_KEY, BUY_BUTTON_TPL_KEY,
+from ...core.config import (ACTIVITY_UI_TPL_KEY, BACK_CLOSE_TPL_KEY, BATTLE_FLAG_TPL_KEY,
+                             BUY_BUTTON_TPL_KEY,
                              CLOCK_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY,
                              GG_CANCEL_TPL_KEY, GG_NEXT_TPL_KEY, HPMP_POPUP_TPL_KEY, JOIN_BUTTON_TPL_KEY,
                              JOIN_DONE_TPL_KEY,
@@ -344,8 +345,8 @@ class SharedCalibrationCard(ctk.CTkFrame):
             req_tpl_keys = (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY,
                             GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY, JOIN_BUTTON_TPL_KEY)
             opt_tpl_keys = ((HPMP_POPUP_TPL_KEY, GG_CANCEL_TPL_KEY) + (JOIN_DONE_TPL_KEY,) + MAIN_ICON_TPL_KEYS
-                            + (POPUP_CLOSE_TPL_KEY, PANEL_CLOSE_TPL_KEY, ACTIVITY_UI_TPL_KEY,
-                               DAILY_ACTIVITY_TAB_TPL_KEY))
+                            + (POPUP_CLOSE_TPL_KEY, PANEL_CLOSE_TPL_KEY, BACK_CLOSE_TPL_KEY,
+                               ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY))
 
         req_reg_done = sum(1 for k in req_regions if sreg.get(k))
         opt_reg_done = sum(1 for k in opt_regions if sreg.get(k))
