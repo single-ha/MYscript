@@ -576,6 +576,8 @@
             "loop": {
                 "match_threshold": 0.9,
                 "step_timeout_sec": 20,
+                "welfare_nudge_max": 2,
+                "welfare_nudge_gap_sec": 1.5,
                 "festival_wait_sec": 4,
                 "reward_icon_wait_sec": 6,
                 "scratch_line_gap": 10,

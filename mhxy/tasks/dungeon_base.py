@@ -44,7 +44,7 @@
   跳过剧情/小闹钟/进入战斗 出现即点（点「进入战斗」计一场，达 max_rounds 强制收尾防死循环）。
   保留两层兜底：阶段空闲超时（开局 entry_skip_sec / 寻路 step_timeout_sec / 战斗 battle_timeout_sec，
   超时=副本可能卡住或已结束，进收尾）与静止画面兜底（still_end_sec：结算界面一闪而过/副本结束后的
-  静止场景也判结束，战斗中画面在动不会误判）。
+  静止场景也判结束；命中战斗标识期间暂停累计，战斗中画面再静止也不会误判，user 2026-12-11）。
 收尾动作：判结束后，再点一下屏幕 + 点小闹钟。
 
 配置/标定全存共享 tasks.dungeon（见 DUNGEON_CALIBRATION），各副本无独立配置。
@@ -385,7 +385,9 @@ class DungeonBaseTask(TuoyingFlow, Task):
           · 阶段空闲超时：开局 entry_skip_sec / 寻路等待 step_timeout_sec / 战斗 battle_timeout_sec，
             超时=副本可能卡住或已结束，返回 True 进收尾（小闹钟的重复寻路由冷却+每帧轮询自然重试）
           · 发起战斗场次达 max_rounds 上限 → 强制收尾防死循环
-          · 静止画面兜底：画面连续静止 still_end_sec 秒（结算界面一闪而过/副本结束后的静止场景）也判结束
+          · 静止画面兜底：画面连续静止 still_end_sec 秒（结算界面一闪而过/副本结束后的静止场景）也判结束；
+            该判定排在「战斗标识」之后，命中战斗标识时直接跳过并清空累计（战斗期绝不触发，user 2026-12-11）；
+            触发时存一张现场截图 + 打印当时帧差，便于核对结算界面是否没认到
           · 重复点击看门狗：同一模板在几乎同一位置短时间内连点超上限 → 该模板退避一段时间并告警，
             防模板误命中/按钮已消失却仍匹配到背景时对同一位置无限连点
         返回：True=正常/兜底收尾；False=should_stop 中止。"""
@@ -446,20 +448,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
             cur = ctx.window.grab_screen(rect) if rect else None
             now = time.time()
 
-            # ① 静止画面兜底：结算界面一闪而过/副本已结束时回到的静止场景也判结束（战斗中画面在动不触发）
-            if cur is not None and still_sec > 0:
-                if self._end_prev is not None:
-                    dd = vision.frame_diff(self._end_prev, cur)
-                    dt = now - self._end_prev_t
-                    self._end_still = (self._end_still + dt) if dd < still_diff else 0.0
-                    if self._end_still >= still_sec:
-                        ctx.log(f"画面已静止 {still_sec:.0f}s（结算界面一闪而过/副本已结束），判定结束。",
-                                level="hit")
-                        return True
-                self._end_prev = cur
-                self._end_prev_t = now
-
-            # ② 结算界面（优先级最高；识别到即判副本结束、进收尾）
+            # ① 结算界面（优先级最高；识别到即判副本结束、进收尾）
             if cur is not None and stpl is not None:
                 sm = vision.match(cur, stpl, settle_th,
                                   template_name="settlement", task_name=self.name, window_rect=cur.shape[:2][::-1] if cur is not None else None)
@@ -467,17 +456,39 @@ class DungeonBaseTask(TuoyingFlow, Task):
                     ctx.log(f"识别到结算界面（{sm[2]:.3f}，阈值{settle_th:.2f}），副本结束。", level="hit")
                     return True
 
-            # ③ 战斗标识：战斗中不做任何动作，等下次轮询。
+            # ② 战斗标识：战斗中不做任何动作，等下次轮询。
+            #    ⚠ 必须先于「静止画面兜底」判断，且命中即清空静止累计（user 2026-12-11：60侠士战斗中
+            #    画面可能长时间接近静止，旧顺序先算静止再判战斗，导致战斗中「静止 20s」被误判结束）。
             #    未点过「进入战斗」就开战（自动开战副本）时切到战斗阶段，让 battle_timeout_sec 兜底；
             #    点进入战斗进入的分支保持原战斗计时（不重开，战斗太久才触发超时收尾）。
             if cur is not None and self.flags.get("battle_flag") is not None:
                 if ui_state.is_present(cur, self.flags, "battle_flag", threshold):
+                    self._end_prev = None       # 战斗期间不累计静止；战后从新画面重新计
+                    self._end_still = 0.0
                     if stage_to != battle_to:
                         stage_at = now
                         stage_to = battle_to
                         clock_cool_until = 0.0
                     self._interruptible_sleep(ctx, self._jitter(poll_sec, ctx))
                     continue
+
+            # ③ 静止画面兜底：结算界面一闪而过/副本已结束时回到的静止场景也判结束
+            #    （战斗期已在 ② 提前 continue，不会跑到这里；仅非战斗的静止场景才累计）
+            if cur is not None and still_sec > 0:
+                if self._end_prev is not None:
+                    dd = vision.frame_diff(self._end_prev, cur)
+                    dt = now - self._end_prev_t
+                    self._end_still = (self._end_still + dt) if dd < still_diff else 0.0
+                    if self._end_still >= still_sec:
+                        # 留证：静止兜底触发时存一张现场截图 + 打印当时的帧差，便于核对是
+                        # 「结算界面没认到」还是「副本真的已结束/停在静止场景」。
+                        cap = self._save_capture(ctx, cur, "dungeon_still_end") if cur is not None else None
+                        ctx.log(f"画面已静止 {self._end_still:.0f}s（当前帧差 {dd:.2f} < 阈值 {still_diff:.1f}；"
+                                f"结算界面一闪而过/副本已结束，现场截图 {cap}），判定结束。",
+                                level="hit")
+                        return True
+                self._end_prev = cur
+                self._end_prev_t = now
 
             # ④ 跳过剧情：点它（过剧情/上一场打完续战），随后等待窗口重开（可点小闹钟寻路）
             hit = self._match_scene(cur, rect, "skip", threshold)

@@ -7,11 +7,15 @@
   最多 loop.ready_max 轮；判不了主界面时照旧开跑，别把没标的配置卡死）→
   主界面点「福利」按钮 → 点「打开刮刮乐」按钮 → 若标了可选「刮刮乐界面标识」(scratch_ui) 则
   轮询等识别到刮奖界面真打开（识别到才刮、超时留截图跳过该号，绝不空刮；没标则照旧点完固定等约 1 秒）
+  【补点：点完「福利」若迟迟不出现「打开刮刮乐」而「福利」按钮仍在画面里，说明首击可能被游戏
+  当「聚焦/选中」吞掉、面板没开，则隔 loop.welfare_nudge_gap_sec 补点一次，最多 loop.welfare_nudge_max
+  次；补点不重置整体超时，补点也仍等不到才按 loop.step_timeout_sec 中止】
   → 在标定的「刮奖区域」里**一笔连贯斜蛇形**
   逐段扫（按住一次不抬笔，方向逐段交替：左→右、右→左、左→右……，纵向下沉均摊在每次横向扫动里、
   到边立即反向、没有独立的竖直下移段），整块区域**只刮一遍**即完成
   （user 2026-11-20 拍板：不再刮完后从上到下再刮第二遍，折角也不要先向下挪再反向），
-  所有鼠标落点都硬钳在标定区域内、绝不刮出框外 →
+  所有鼠标落点都限定在标定区域附近、但**允许左右边缘随机探出框外**（最多约框宽 1/10，
+  user 2026-12-10 拍板：不再硬钳回框内，保证最外圈也刮干净）→
   有「节日奖励」按钮（今天有得领）就点它 → 等「领取节日奖励」按钮出现再点 → 等领奖弹窗
   里的「奖励」图标出现再点（点了才真领奖）→ 等游戏弹出的「使用」按钮出现并点它
   （走公共共享模板 flag_next_map，「任务配置」页「全局共享标定」卡里标，宝图同款通用；
@@ -157,6 +161,13 @@ class GuagualeTask(Task):
                 "ready_tries": 0, "ready_max": max(1, int(loop.get("ready_max", 3))),
                 "threshold": float(loop.get("match_threshold", 0.9)),
                 "timeout": float(loop.get("step_timeout_sec", 20)),
+                # 「福利」补点：首击偶发被游戏当聚焦/选中吞掉、福利面板没打开，导致「打开刮刮乐」一直
+                # 不出现。没等到时若「福利」按钮仍在画面里，就隔 welfare_nudge_gap_sec 补点一次，最多
+                # welfare_nudge_max 次（默认 2）；补点也仍等不到才按 step_timeout_sec 超时中止。
+                "welfare_nudge_max": max(0, int(loop.get("welfare_nudge_max", 2))),
+                "welfare_nudge_gap": max(0.2, float(loop.get("welfare_nudge_gap_sec", 1.5))),
+                "welfare_nudges": 0,
+                "welfare_nudge_ts": 0.0,
                 "festival_wait": float(loop.get("festival_wait_sec", 4)),
                 "claim_wait": 30.0,            # 点完节日奖励后等「领取节日奖励」按钮出现多久（硬编码，不开放配置）
                 "reward_wait": float(loop.get("reward_icon_wait_sec", 6)),
@@ -251,6 +262,9 @@ class GuagualeTask(Task):
         self.click_after_hit(ctx, hit[0], hit[1])
         ctx.log(f"点「福利」（{hit[2]:.3f}）。", level="hit")
         self._interruptible_sleep(ctx, self._jitter(0.8, ctx))
+        # 补点计时从这次点击算起（首击偶发被游戏当聚焦/选中吞掉，见 _do_open）
+        rec["welfare_nudges"] = 0
+        rec["welfare_nudge_ts"] = time.time()
         self._goto(rec, S_OPEN)
 
     def _do_open(self, ctx, rec):
@@ -258,26 +272,44 @@ class GuagualeTask(Task):
 
         点完之后两条路：
           · 标了可选模板「刮刮乐界面标识」(scratch_ui) → 进 S_UI_WAIT 非阻塞轮询，识别到界面真打开了才刮；
-          · 没标 → 保持旧行为，拟人固定等约 1 秒（_jitter）后直接进刮奖步（向后兼容老配置）。"""
+          · 没标 → 保持旧行为，拟人固定等约 1 秒（_jitter）后直接进刮奖步（向后兼容老配置）。
+
+        补点：首击「福利」偶发被游戏当成「聚焦/选中」吞掉、福利面板其实没打开，于是「打开刮刮乐」
+        一直不出现、白等到 step_timeout_sec 才跳过该号。这里在超时前，若「福利」按钮仍能在画面里
+        匹配到（=面板确实没开、点原处仍有效），就隔 welfare_nudge_gap_sec 补点一次，最多
+        welfare_nudge_max 次；补点不重置整体超时 t_state，补点也仍等不到才按超时中止。"""
         scene_rect = self._scene_rect(ctx, rec["regions"])
         cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
         hit = self._match_scene(cur, scene_rect, "open_scratch", rec["threshold"])
-        if hit is None:
-            if time.time() - rec["t_state"] > rec["timeout"]:
-                ctx.log(f"超 {rec['timeout']:.0f}s 没等到「打开刮刮乐」按钮——可能福利面板没打开或"
-                        "没认到，跳过该号。", level="error")
-                rec["done"] = True
+        if hit is not None:
+            self.click_after_hit(ctx, hit[0], hit[1])
+            ctx.log(f"点「打开刮刮乐」（{hit[2]:.3f}）。", level="hit")
+            if self.flags.get("scratch_ui") is not None:
+                # 标了界面标识：不在这固定等，交给 S_UI_WAIT 轮询确认刮奖界面真加载好
+                ctx.log("已点「打开刮刮乐」，等识别到「刮刮乐界面标识」再开刮…", level="info")
+                self._goto(rec, S_UI_WAIT)
+            else:
+                # 没标界面标识：照旧固定等约 1 秒让界面落定
+                self._interruptible_sleep(ctx, self._jitter(1.0, ctx))
+                self._goto(rec, S_SCRATCH)
             return
-        self.click_after_hit(ctx, hit[0], hit[1])
-        ctx.log(f"点「打开刮刮乐」（{hit[2]:.3f}）。", level="hit")
-        if self.flags.get("scratch_ui") is not None:
-            # 标了界面标识：不在这固定等，交给 S_UI_WAIT 轮询确认刮奖界面真加载好
-            ctx.log("已点「打开刮刮乐」，等识别到「刮刮乐界面标识」再开刮…", level="info")
-            self._goto(rec, S_UI_WAIT)
-        else:
-            # 没标界面标识：照旧固定等约 1 秒让界面落定
-            self._interruptible_sleep(ctx, self._jitter(1.0, ctx))
-            self._goto(rec, S_SCRATCH)
+        now = time.time()
+        if now - rec["t_state"] > rec["timeout"]:
+            ctx.log(f"超 {rec['timeout']:.0f}s 没等到「打开刮刮乐」按钮——可能福利面板没打开或"
+                    "没认到，跳过该号。", level="error")
+            rec["done"] = True
+            return
+        # 超时前给「福利」补点：仅当按钮仍在画面里才点（面板已开就别盲点），防首击被吞。
+        if (rec["welfare_nudges"] < rec["welfare_nudge_max"]
+                and now - rec["welfare_nudge_ts"] >= rec["welfare_nudge_gap"]):
+            wf = self._match_scene(cur, scene_rect, "welfare", rec["threshold"])
+            if wf is not None:
+                rec["welfare_nudges"] += 1
+                rec["welfare_nudge_ts"] = now
+                self.click_after_hit(ctx, wf[0], wf[1])
+                ctx.log(f"补点第 {rec['welfare_nudges']}/{rec['welfare_nudge_max']} 次「福利」"
+                        f"（{wf[2]:.3f}，防首击被吞、福利面板没打开）。", level="hit")
+                self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
 
     def _do_ui_wait(self, ctx, rec):
         """点完「打开刮刮乐」后轮询等可选「刮刮乐界面标识」(scratch_ui) 出现，识别到才开刮。
@@ -315,8 +347,9 @@ class GuagualeTask(Task):
         斜率极小），折角端点去重、x 立即反向，整条路径没有任何「x 不变只变 y」的纯竖直段；整笔恒定
         速度（不在折角重新随机变速），沿点列统一节奏按住连续走，走出从上到下、左右来回的连续斜蛇形。
         ★ 蛇形走线：半程方向逐次交替——第 1 段左→右、第 2 段右→左、第 3 段左→右……（k%2）。
-        ★ 硬边界（user 2026-11-19）：line_to/scratch_to 都传 bounds=本屏刮奖区，无论正弦摆动、随机
-        抖动还是斜向移动，任何落点都被钳在标定区域内、绝不刮出框外。
+        ★ 边缘可探出标定框（user 2026-12-10）：line_to/scratch_to **不再传 bounds**，让
+        _serpentine_points 随机出的左右边缘（最多探出约框宽 1/10）真实生效、把最外圈也刮到；
+        代价是横向可能刮到框外一点，纵向仍按框内插值、基本不越界（user 明确允许）。
         ★ 可停：逐点移动间都查 ctx.should_stop()，急停会在 finally 里 release() 后退出。
         全程不调 _interruptible_sleep——那会跑弹窗守卫，可能把刮奖界面上同款样式的「×」误当弹窗
         点掉、中途把界面关了（同拓印挂起守卫的理由）。
@@ -332,28 +365,28 @@ class GuagualeTask(Task):
             rec["done"] = True
             return
         n_rows = rec["n_rows"]
-        # 一次性生成整块区域的【连续斜蛇形】点列：纵向下沉均摊到每次横向扫动，折角无纯竖直段、
-        # 到边 x 立即反向（user 2026-11-20：不要到边后先向下挪再反向）。
+        # 一次性生成整块区域的【连续斜蛇形】点列：纵向下沉均摊到每次横向扫动，每段左右边缘各自随机、
+        # 但折返点共用上一段端点（见 _serpentine_points），折角无纯竖直段、到边 x 立即反向。
         path = self._serpentine_points(area, n_rows, rec["step"])
         if len(path) < 2:
             ctx.log("刮奖区域过小（采样点不足），跳过该号。", level="error")
             rec["done"] = True
             return
         mouse = ctx.mouse
-        ctx.log(f"开始刮奖：一笔连贯斜蛇形刮 {n_rows} 段、只刮一遍（共 {len(path)} 个落点，全程不出框）。",
+        ctx.log(f"开始刮奖：一笔连贯斜蛇形刮 {n_rows} 段、只刮一遍（共 {len(path)} 个落点，边缘可探出框）。",
                 level="hit")
         # 整笔用同一个速度倍率：折角处不再重新随机变速，避免「走到边缘顿一下再反向」。
         speed = rec["speed"] * random.uniform(0.85, 1.3)
-        # 空走到第一行起点（没按住，用大步长直达），同样钳在刮奖区内。
-        mouse.line_to(path[0][0], path[0][1], speed=speed, step_px=24, bounds=area)
+        # 空走到第一行起点（没按住，用大步长直达）；不传 bounds，随机探出框的边缘才真实生效。
+        mouse.line_to(path[0][0], path[0][1], speed=speed, step_px=24)
         # 全程只按住一次：沿折线点列连续走（行内水平段 + 行间竖直折角都在内），不抬笔、不停顿，走完才松开。
         mouse.hold()
         try:
             for px, py in path[1:]:
                 if ctx.should_stop():
                     break
-                # 按住时 7px 一小步 + 正弦微摆弧线；bounds=area 保证摆幅/抖动后的实际落点也不出框。
-                mouse.scratch_to(px, py, speed=speed, bounds=area)
+                # 按住时 7px 一小步 + 正弦微摆弧线；不传 bounds，允许随机边缘探出标定框。
+                mouse.scratch_to(px, py, speed=speed)
         finally:
             mouse.release()
         if ctx.should_stop():
@@ -526,41 +559,69 @@ class GuagualeTask(Task):
             「先向下移一段再向左」。本版把整列下沉**均摊到每次横向扫动里**：每个左→右 / 右→左半程
             只平缓下沉一个行间距，而水平跨整块宽 → 斜率极小（观感几乎是横移），到边后 x 立刻反向，
             整条路径里没有任何「x 不变、只变 y」的竖直段。
-          · 左右转折列对整笔只随机一次、所有半程共享；相邻半程在边缘的端点数学上是同一个点（去重），
-            不会左右微调、也不会顿挫。
+          · 【每段左右边缘各自随机】每个半程到达的那一侧转折列都重新取随机量：
+              左边缘 = 区域左边界 + R，R ∈ [-w/10, +w/20]；
+              右边缘 = 区域右边界 + R，R ∈ [-w/20, +w/10]；
+            **R=0 时正好落在标定边界上**。左边缘负 R / 右边缘正 R = 向外探出（最多 w/10，会真实刮到
+            框外，user 2026-12-10 允许）；反方向 = 向内缩（最多 w/20）。所以每段左右端点都
+            不完全相同、整条路径更自然；但【折返点必须共用】——下一段直接从上一段到达的那个边缘点起笔，
+            因此相邻两段在左右边缘仍是同一个点折返（不会各走各的、留缝或跳一下）。
           · 半程方向逐次交替（左→右、右→左……），共 n_rows 个半程从上到下连续刮完、只刮一遍。
-          · 随机性：左/右列各内缩 1~3px（整笔一次）+ mouse.scratch_to 的正弦弧线与沿程微抖；为保证
-            折角同点、不产生竖直碎段，y 走确定性线性插值（不再逐行白噪声抖动）。纵向往复也内缩 1px，
-            叠加 bounds 硬钳制，任何落点都不出标定框。"""
+          · 随机性：上面每段边缘的 R + mouse.scratch_to 的正弦弧线与沿程微抖；为保证折角同点、不产生
+            竖直碎段，y 走确定性线性插值（不再逐行白噪声抖动）。纵向上下也内缩 1px（纵向基本不越界），
+            横向探出部分由调用方不再钳制（见 _do_scratch）。"""
         x, y, w, h = area
-        # 左右转折列都用【相对区域左边的内缩量】再转绝对坐标——旧版误把相对宽度 w-inset 与绝对
-        # x_left 直接 max，真实屏幕坐标下会把 x_right 算到约 2x、整列越界（靠 clamp 堆在右边缘）。
-        inset_l = random.randint(1, 3)
-        inset_r = random.randint(1, 3)
-        x_left = x + inset_l                                      # 整笔共享的左转折列（绝对）
-        x_right = x + w - inset_r                                 # 整笔共享的右转折列（绝对）
-        if x_right - x_left < 2:                                  # 极窄区域保底：至少留 2px 宽
-            x_right = min(x + w - 1, x_left + 2)
-        xs = list(range(x_left, x_right + 1, max(1, int(step))))
-        if xs[-1] < x_right:
-            xs.append(x_right)
-        # 纵向行程上下各内缩 1px；高度不足时退化到中线，避免除零/贴边。
-        y_lo, y_hi = y + 1, y + h - 1
-        if y_hi <= y_lo:
-            y_lo = y_hi = y + h // 2
-        row_gap = (y_hi - y_lo) / max(1, n_rows)
+        # 可落点范围：左右/上下各内缩 1px（方向兜底与纵向用）。
+        lo_x, hi_x = x + 1, x + w - 1
+        if hi_x - lo_x < 2:                                       # 极窄区域保底：至少留 2px 宽
+            hi_x = lo_x + 2
+        lo_y, hi_y = y + 1, y + h - 1
+        if hi_y <= lo_y:                                          # 高度不足时退化到中线，避免除零/贴边
+            lo_y = hi_y = y + h // 2
+        row_gap = (hi_y - lo_y) / max(1, n_rows)
+        step = max(1, int(step))
+        # 边缘随机量：向外最多 w/10、向内最多 w/20；R=0 正好在标定边界上。
+        out_max = w / 10.0
+        in_max = w / 20.0
+
+        def left_edge():
+            # 左边缘 = 左边界 + R，R ∈ [-w/10, +w/20]；R=0 → 正好在左边界
+            return int(round(x + random.uniform(-out_max, in_max)))
+
+        def right_edge():
+            # 右边缘 = 右边界 + R，R ∈ [-w/20, +w/10]；R=0 → 正好在右边界
+            return int(round(x + w + random.uniform(-in_max, out_max)))
+
         path = []
+        prev_end_x = None                                         # 上一段到达的边缘 x（折返点）
         for k in range(max(1, n_rows)):
-            ya = int(round(y_lo + k * row_gap))                   # 本半程起 y
-            yb = int(round(y_lo + (k + 1) * row_gap))             # 本半程止 y（下沉一个行间距）
-            half_xs = xs if k % 2 == 0 else list(reversed(xs))   # 半程方向逐次交替
-            m = len(half_xs)
-            for i, px in enumerate(half_xs):
-                t = 0.0 if m == 1 else i / (m - 1)
+            ya = int(round(lo_y + k * row_gap))                   # 本半程起 y
+            yb = int(round(lo_y + (k + 1) * row_gap))             # 本半程止 y（下沉一个行间距）
+            leftward = (k % 2 == 1)                               # 半程方向逐次交替
+            if prev_end_x is None:
+                start_x = right_edge() if leftward else left_edge()
+            else:
+                # 关键：从上一段的折返点起笔 → 相邻段在边缘共用同一个点，不产生缺口/跳跃。
+                start_x = prev_end_x
+            end_x = left_edge() if leftward else right_edge()     # 本段自己随机的新边缘
+            # 保底：本段必须朝正确方向至少有 2px 位移（极窄区域的退化保护）。
+            if leftward:
+                if start_x - end_x < 2:
+                    end_x = max(lo_x, start_x - 2)
+            else:
+                if end_x - start_x < 2:
+                    end_x = min(hi_x, start_x + 2)
+            d = end_x - start_x
+            # 采样间距 ≤ step（向上取整），且 i=0 / i=n_seg 精确落在本段两端。
+            n_seg = max(1, (abs(d) + step - 1) // step)
+            for i in range(n_seg + 1):
+                t = i / n_seg
+                px = int(round(start_x + d * t))
                 py = int(round(ya + (yb - ya) * t))               # 下沉均摊到每个横向采样点
                 if path and path[-1] == (px, py):
                     # 折角端点与上一半程共享：去重 → 到边后 x 立即反向，杜绝零长度/纯竖直碎段。
                     continue
                 path.append((px, py))
+            prev_end_x = end_x
         return path
 

@@ -912,11 +912,18 @@ class App(ctk.CTk):
         title = self.cfg.get("window_title", "梦幻西游")
         offset = self.cfg.get("window_offset", [0, 0])
         targets = self.cfg.get("targets", {})
+        # 多开时药丸显示「队长:号y」：captain_index 是所选窗口列表里的序号（0 起），
+        # 这里先读出来，后台线程里由 _compute_target_state 映射回绝对窗口号。
+        try:
+            captain_index = int((((self.cfg.get("tasks") or {}).get("teaming") or {})
+                                 .get("captain_index", 0)) or 0)
+        except (TypeError, ValueError):
+            captain_index = 0
 
         def work():
             try:
                 all_wins = win_mod.locate_all(title, offset)
-                found, summary = self._compute_target_state(all_wins, targets)
+                found, summary = self._compute_target_state(all_wins, targets, captain_index)
             except Exception:
                 found, summary = False, ""
             # 回主线程更新（after 由 Tk 在主线程执行，线程安全）
@@ -928,20 +935,33 @@ class App(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     @staticmethod
-    def _compute_target_state(all_wins, targets):
+    def _compute_target_state(all_wins, targets, captain_index=0):
         """据「已枚举的窗口 + targets 选择」算出药丸要显示的 (是否连上, 摘要串)。
-        纯函数，跑在后台线程，不碰 Tk。"""
+        纯函数，跑在后台线程，不碰 Tk。
+
+        摘要文案（user 2026-12-16 拍板；分隔点用全角「・」）：
+          · 单选：`单开・号N`（N=所选窗口的绝对号数，1 起）
+          · 多选：`x开・队长:号Y`（x=所选号数；Y=队长在全部窗口里的绝对号数，1 起）
+        captain_index 是队长在所选窗口列表里的序号（0 起，存 tasks.teaming.captain_index）。"""
         if not all_wins:
             return False, ""
         if targets.get("multi"):
             idxs = targets.get("multi_indices") or list(range(len(all_wins)))
             sel = [i for i in idxs if 0 <= i < len(all_wins)]
-            n = len(sel) if sel else len(all_wins)
-            return True, f"{n} 号 · 多开"
+            if not sel:                       # 选中列表全越界 → 退回全部
+                sel = list(range(len(all_wins)))
+            n = len(sel)
+            try:
+                ci = int(captain_index or 0)
+            except (TypeError, ValueError):
+                ci = 0
+            ci = min(max(0, ci), n - 1)       # 越界/旧配置兜底到第一个所选号
+            cap_no = sel[ci] + 1
+            return True, f"{n}开・队长:号{cap_no}"
         i = targets.get("single_index", 0)
         if not (isinstance(i, int) and 0 <= i < len(all_wins)):
             i = 0
-        return True, f"号{i + 1} · 单开"
+        return True, f"单开・号{i + 1}"
 
     def _apply_game_state(self, found, summary=""):
         self._locating = False
@@ -955,7 +975,7 @@ class App(ctk.CTk):
         """刷新侧边栏底部的连接状态按钮：浅底 + 彩字，描边同字色。
         未检测到=底 SURFACE + 黄字 WARN；已连接=底 PILL_OK_BG + 绿字 SUCCESS。点它会打开「选择窗口」对话框。"""
         if found:
-            self.btn_game_status.configure(text="● " + (summary or "目标窗口已连接"),
+            self.btn_game_status.configure(text=(summary or "目标窗口已连接"),
                                            text_color=T.SUCCESS, fg_color=T.PILL_OK_BG,
                                            hover_color=T.BORDER, border_color=T.SUCCESS)
         else:
