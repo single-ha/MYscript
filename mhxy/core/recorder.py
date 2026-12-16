@@ -231,6 +231,14 @@ class RecorderRegistry:
             self._cfg_log(f"开始录屏：{title or task_name} → {rec.path}（{fps}fps，整个屏幕）", "info")
             return True
 
+    def current_path(self, task_name):
+        """返回某任务当前录制文件的完整路径（未在录/取不到返回 None），供日志打印。"""
+        with self._lock:
+            entry = self._tasks.get(task_name)
+            if not entry:
+                return None
+            return entry[0].path
+
     def release(self, task_name):
         """某任务录完一次：计数归零才真正停录落盘。"""
         with self._lock:
@@ -299,6 +307,10 @@ def end_run():
 
 def acquire(cfg, task_name, title=None):
     return _REGISTRY.acquire(cfg, task_name, title)
+
+
+def current_path(task_name):
+    return _REGISTRY.current_path(task_name)
 
 
 def release(task_name):

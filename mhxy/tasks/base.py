@@ -152,7 +152,9 @@ class Task:
             try:
                 recording = recorder.acquire(ctx.cfg, self.name, self.title)
                 if recording:
-                    ctx.log(f"录屏开启：{self.title}（整个屏幕，存 recordings/ 本次运行文件夹）", level="info")
+                    rec_path = recorder.current_path(self.name)
+                    extra = f" → {rec_path}" if rec_path else ""
+                    ctx.log(f"录屏开启：{self.title}（整个屏幕{extra}）", level="info")
             except Exception as e:
                 ctx.log(f"录屏启动异常（已忽略，继续任务）：{e}", level="warn")
         try:
@@ -165,8 +167,10 @@ class Task:
         finally:
             if recording:
                 try:
+                    rec_path = recorder.current_path(self.name)
                     recorder.release(self.name)
-                    ctx.log(f"录屏结束：{self.title}", level="info")
+                    extra = f" → {rec_path}" if rec_path else ""
+                    ctx.log(f"录屏结束：{self.title}{extra}", level="info")
                 except Exception:
                     pass
 
@@ -839,15 +843,15 @@ class Task:
         return dirn
 
     def _nudge_list(self, ctx, list_region, dirn, loop):
-        """把列表朝「让越界那半滚进来」的方向微滚一格。dirn: 'top'=向上滚（露出上一行），
-        'bottom'=向下滚（露出下一行）。格数取 nudge_step（默认同 scroll_step 幅值）。"""
+        """把列表朝「让越界那半滚进来」的方向微滚 1 格（约一行，固定值不开放配置；
+        ⚠ 别用 scroll_step 那种整屏幅值，会把刚认出的卡片直接滚出可视区）。dirn:
+        'top'=向上滚（露出上一行），'bottom'=向下滚（露出下一行）。"""
         rect = (ctx.window.region_to_screen_rect(list_region)
                 if list_region else ctx.window.rect())
         if rect is None:
             return
         cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
-        step = int(loop.get("nudge_step", abs(int(loop.get("scroll_step", -3)))))
-        step = 1 if step < 1 else step
+        step = 1
         delta = -step if dirn == "bottom" else step
         ctx.log(f"卡片贴着列表边缘({dirn})，微滚 {step} 格把被裁那半露出再找「参加」…", level="info")
         if self._debug_on(ctx):
@@ -998,7 +1002,8 @@ class Task:
                      + f"dbg_join_{self.name}.png")
             note = (f"col#{col_idx + 1} x=[{x0},{x1}] row y=[{ry0},{ry1}] "
                     f"card=({ex_local},{ey_local}) best={lo:.2f}")
-            ok, _ = ctx.debug_snapshot(
+            # debug_snapshot 内部成功时已打「已存诊断截图」日志，这里不再重复打印
+            ctx.debug_snapshot(
                 "join_miss",
                 scene=scene,
                 rect=rect,
@@ -1012,9 +1017,6 @@ class Task:
                 tpl_wh=join_tpl.shape[::-1],
                 filename=fname,
             )
-            if ok:
-                day = datetime.datetime.now().strftime("%Y-%m-%d")
-                ctx.log(f"[调试] 已存诊断截图 captures_debug/{day}/{fname}", level="debug")
         except Exception as e:
             ctx.log(f"[调试] 诊断异常（忽略）：{e}", level="debug")
 

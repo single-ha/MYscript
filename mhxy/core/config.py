@@ -264,7 +264,6 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
             "enter_check_sec": 10.0,     # 普通副本点「进入」后验证已进本的时长（出现结算/跳过剧情等即算进）；超时重试点「进入」
             "scroll_step": -3,           # 活动列表每次滚轮格数(负=向下翻)
             "nudge_max": 4,             # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-            "nudge_step": 3,             # 微滚的格数（朝让被裁那半滚进画面里的方向）
             "scroll_max_tries": 8,       # 活动列表最多翻几屏找副本卡片
             "scroll_settle_sec": 0.35,   # 每滚一屏后等画面落定再重找的间隔(带抖动)
             "scroll_reset_top": True,    # 翻找前先把列表滚到顶
@@ -391,7 +390,6 @@ def _mk_weekly():
             "join_same_row_px": 55,        # 认出卡片后找「参加」：行容差(像素)，卡上行没匹配就微滚重找（继承镖车/卡片逻辑）
             "join_confirm_tries": 3,       # 认出卡片后连确认几次「参加」都找不到才判「活动不可参加」中止
             "nudge_max": 4,               # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-            "nudge_step": 3,               # 微滚的格数（朝让被裁那半滚进画面里的方向）
             "tick_interval_sec": 0.6,     # 多开轮转节拍（保留默认，未被本流程使用）
             "max_stuck_recover": 3        # 连续卡死多少次就主动停（保留默认，未被本流程使用）
         },
@@ -704,7 +702,6 @@ DEFAULT_CONFIG = {
                 "escort_timeout_sec": 600,   # 单趟运镖（含自动战斗）超时，超了按本批结束处理
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
                 "nudge_max": 4,             # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-                "nudge_step": 3,             # 微滚的格数（朝让被裁那半滚进画面里的方向）
                 "scroll_max_tries": 8,       # 滑动找「运镖」最多翻几屏
                 "scroll_settle_sec": 0.35,   # 每滚一屏后等画面落定再重找的间隔（带抖动）；
                                              #   滚轮查找在同一个号上一气呵成跑完，故需自等画面静止
@@ -752,7 +749,6 @@ DEFAULT_CONFIG = {
                                              #   同款「进入」靠位置区分：只在 scene 这个左下角比例框里找
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
                 "nudge_max": 4,             # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-                "nudge_step": 3,             # 微滚的格数（朝让被裁那半滚进画面里的方向）
                 "scroll_max_tries": 8,       # 滑动找卡片最多翻几屏
                 "scroll_settle_sec": 0.35,   # 每滚一屏后等画面落定再重找的间隔（带抖动）；
                                              #   滚轮查找在同一个号上一气呵成跑完，故需自等画面静止
@@ -793,7 +789,6 @@ DEFAULT_CONFIG = {
                 "tick_interval_sec": 0.5,    # 多开轮转节拍：所有号各推进一步后的间隔（带抖动）
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
                 "nudge_max": 4,             # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-                "nudge_step": 3,             # 微滚的格数（朝让被裁那半滚进画面里的方向）
                 "scroll_max_tries": 8,       # 滑动找卡片最多翻几屏
                 "scroll_settle_sec": 0.35,   # 每滚一屏后等画面落定再重找的间隔（带抖动）
                 "scroll_reset_top": True,    # 翻找前先把列表滚到顶，保证向下扫一遍能覆盖整段(不漏上半截)
@@ -828,7 +823,6 @@ DEFAULT_CONFIG = {
                 "confirm_delay_sec": 1.0,    # 匹配到心形图案后、做二次确认前的延迟（秒，带抖动）：先等 1s 再抓帧复核
                                              #   位置是否稳定（防画面滚动/动画未落定就把点落到了旧坐标上）
                 "nudge_max": 4,             # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-                "nudge_step": 3,             # 微滚的格数（朝让被裁那半滚进画面里的方向）
                 "scroll_wait_sec": 0.8,      # 当前屏没匹配到心形图案后，等这么久才开始滚动（防刚点完画面未落定就滚）
                 "tick_interval_sec": 0.5,    # 多开轮转节拍：所有号各推进一步后的间隔（带抖动）
                 "scroll_step": -3,           # 图文列表区每次滚轮格数（负=向下翻）
@@ -880,7 +874,6 @@ DEFAULT_CONFIG = {
                                              #   视为一场战斗永远没打完的异常，中止（兜底看门狗）
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
                 "nudge_max": 4,             # 卡片被列表区域边界裁成半张时，最多朝补齐方向微滚几格仍找不着才告警
-                "nudge_step": 3,             # 微滚的格数（朝让被裁那半滚进画面里的方向）
                 "scroll_max_tries": 8,       # 滑动找卡片最多翻几屏
                 "scroll_settle_sec": 0.35,   # 每滚一屏后等画面落定再重找的间隔（带抖动）
                 "scroll_reset_top": True,    # 翻找前先把列表滚到顶，保证向下扫一遍能覆盖整段(不漏上半截)
@@ -1263,6 +1256,8 @@ def load_config():
         save_config(cfg)
     if _migrate_teaming_arrow_card_ratio(cfg):
         save_config(cfg)
+    if _migrate_drop_nudge_step(cfg):
+        save_config(cfg)
     return cfg
 
 
@@ -1283,6 +1278,21 @@ def _migrate_snipe_nonpremium_ocr(cfg):
     if "digit_threshold" in loop:
         loop.pop("digit_threshold")
         changed = True
+    return changed
+
+
+def _migrate_drop_nudge_step(cfg):
+    """一次性迁移（2026-12-16）：卡片贴边微滚步数不再开放配置，固定 1 格（旧默认 3 格≈整整一屏，
+    会把刚认出的卡片滚出可视区，实测 60普通2 掉到 0.862<0.9 被判镜像卡后中止）。
+    清掉各任务 loop 里的旧 nudge_step 键。返回是否改动（改动由 load_config 存盘）。"""
+    changed = False
+    for tc in ((cfg.get("tasks") or {}).values()):
+        if not isinstance(tc, dict):
+            continue
+        loop = tc.get("loop")
+        if isinstance(loop, dict) and "nudge_step" in loop:
+            loop.pop("nudge_step", None)
+            changed = True
     return changed
 
 
