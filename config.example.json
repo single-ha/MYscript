@@ -289,7 +289,7 @@
                 "collect_idle_sec": 4.0,
                 "collect_timeout_sec": 1800,
                 "dialog_timeout_sec": 30,
-                "dig_timeout_sec": 1200,
+                "dig_timeout_sec": 120,
                 "scroll_step": -3,
                 "scroll_max_tries": 8,
                 "scroll_settle_sec": 0.35,

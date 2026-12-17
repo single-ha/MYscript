@@ -499,7 +499,7 @@ class TreasureMapTask(TuoyingFlow, Task):
 
     # ---- 阶段 B：挖宝监控（盯「使用」续挖；长时间无弹窗且静止→这批挖完，回开背包确认）----
     def _do_digging(self, ctx, rec, loop, regions, threshold):
-        per_map_timeout = loop.get("dig_timeout_sec", 1200)
+        per_map_timeout = loop.get("dig_timeout_sec", 120)
         idle_need = loop.get("collect_idle_sec", 4.0)
         still_diff = loop.get("still_diff", _STILL_DIFF)
         scene_rect = self._scene_rect(ctx, regions)

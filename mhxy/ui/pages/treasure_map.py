@@ -53,7 +53,7 @@ class TreasureMapConfig(ctk.CTkFrame):
         self.var_collect, _ = param_entry(card, self.fonts, "收集阶段超时（秒）", "1800",
                                           self._on_collect_timeout,
                                           tooltip="进入收集阶段后超过这么多秒仍判不到静止，按已收集完处理并转入挖宝（兜底）")
-        self.var_dig, _ = param_entry(card, self.fonts, "挖宝阶段超时（秒）", "1200",
+        self.var_dig, _ = param_entry(card, self.fonts, "挖宝阶段超时（秒）", "120",
                                       self._on_dig_timeout,
                                       tooltip="单张挖宝（含战斗）超过这么多秒仍无进展，就回开背包确认")
 
@@ -67,7 +67,7 @@ class TreasureMapConfig(ctk.CTkFrame):
         tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
         loopc = tc.get("loop", {})
         self.var_collect.set(str(loopc.get("collect_timeout_sec", 1800)))
-        self.var_dig.set(str(loopc.get("dig_timeout_sec", 1200)))
+        self.var_dig.set(str(loopc.get("dig_timeout_sec", 120)))
         regions = tc.get("regions", {})
         templates = tc.get("templates", {})
         spec = getattr(get_task(self.TASK_NAME), "CALIBRATION", None) or {}
@@ -85,7 +85,7 @@ class TreasureMapConfig(ctk.CTkFrame):
 
     def _on_dig_timeout(self, raw):
         self._save_loop(raw, "dig_timeout_sec", lambda v: max(1, int(float(v))),
-                        1200, self.var_dig)
+                        120, self.var_dig)
 
     def _save_loop(self, raw, key, clamp, default, var):
         try:

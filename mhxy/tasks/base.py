@@ -648,21 +648,10 @@ class Task:
         return None
 
     def _activity_scroll_step(self, ctx, list_region, loop):
-        """活动列表单次滚轮格数：按「列表区域高度 ÷ 卡片高度」算可见行数，每次滚 max(1, 行数-1) 格
-        （保留一行重叠防漏卡）；方向沿用旧 scroll_step 的符号（负=向下翻）。未标卡片回退旧配置。"""
+        """活动列表每次只滚 1 格（更细、不易滚漏卡片）；方向沿用旧 scroll_step 的符号
+        （负=向下翻）。卡片大小只用于找「参加」的行带/列宽/贴边判定，不参与滚动步数。"""
         fallback = int(loop.get("scroll_step", -3))
-        card = self._activity_card_size(ctx)
-        if card is None or not list_region or len(list_region) < 4:
-            return fallback
-        try:
-            list_h = float(list_region[3])
-        except (TypeError, ValueError):
-            return fallback
-        if list_h <= 0:
-            return fallback
-        rows = max(1, int(round(list_h / card[1])))
-        step = max(1, rows - 1)
-        return -step if fallback <= 0 else step
+        return -1 if fallback <= 0 else 1
 
     def _join_row_half(self, ctx, loop):
         """找「参加/完成」允许的纵向行带半高：已标卡片大小按 card_h×0.55 计算，
