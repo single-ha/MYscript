@@ -380,7 +380,8 @@ class DungeonBaseTask(TuoyingFlow, Task):
                         自动开战副本没机会点「进入战斗」，见其出现即切战斗阶段，让 battle_timeout_sec 生效）
           · 跳过剧情  → 点它（过剧情/上一场打完续战）
           · 进入战斗  → 点它发起本场（发起场次计数 +1，等待窗口结束）；检测先于小闹钟——寻路到位后
-                        两者同帧并存时优先点它，不怕小闹钟抢戏
+                        两者同帧并存时优先点它，不怕小闹钟抢戏；点小闹钟前还会用 enter_grace
+                        放宽阈值再确认一次「进入战斗」（防 enter 差一点没命中而回落点到小闹钟）
           · 小闹钟    → 点它（寻路到当前目标）；点后进「等待窗口」+ 冷却，冷却期内小闹钟再现不再重复点，
                         避免寻路动画期间被反复重寻路（真没寻到位由超时兜底点它重寻路）
         保留三层兜底：
@@ -401,6 +402,10 @@ class DungeonBaseTask(TuoyingFlow, Task):
         still_diff = float(loop.get("still_diff", 6.0))
         grace = max(0.0, min(0.25, float(loop.get("settle_grace", 0.05))))
         settle_th = threshold - grace
+        # 「进入战斗」与小闹钟同屏时的二次确认放宽量：统一阈值下 enter 偶发差一点没命中，
+        # 绝不因此回落到点小闹钟；点小闹钟前用放宽阈值再认一次 enter，命中就优先点 enter。
+        enter_grace = max(0.0, min(0.25, float(loop.get("enter_grace", 0.10))))
+        enter_th = max(0.0, threshold - enter_grace)
         poll_sec = max(0.2, float(loop.get("poll_sec", 1.0)))   # 轮询间隔：空闲/等战斗的空转节奏，可配，默认 1s
         stpl = self.flags.get("settlement")
 
@@ -534,6 +539,20 @@ class DungeonBaseTask(TuoyingFlow, Task):
             # ⑥ 小闹钟：点它寻路（不在冷却期才点，防寻路动画期间画面里图标未消失被反复重寻路；
             #    寻路后画面几乎没变=没推进，自动把冷却拉长到 8s，避免 3s 一次地空点）
             hit = self._match_scene(cur, rect, "clock", threshold)
+            if hit is not None:
+                # 小闹钟在屏时先二次确认「进入战斗」（放宽 enter_grace）：两者同屏必须点进入战斗，
+                # 不能因为 enter 分数略低于统一阈值（模板小/画面微变）就回落到点小闹钟。
+                eh = self._match_scene(cur, rect, "enter", enter_th)
+                if eh is not None:
+                    self.click_after_hit(ctx, eh[0], eh[1])
+                    fights += 1
+                    ctx.log(f"第 {fights} 场：点「进入战斗」（{eh[2]:.3f}，小闹钟同屏优先，"
+                            f"放宽阈值 {enter_th:.2f}），等它打完…", level="hit")
+                    stage_at = now
+                    stage_to = battle_to
+                    clock_cool_until = 0.0
+                    self._interruptible_sleep(ctx, self._jitter(poll_sec, ctx))
+                    continue
             if hit is not None and now >= clock_cool_until and not _repeat_blocked("clock", now):
                 self.click_after_hit(ctx, hit[0], hit[1])
                 ctx.log(f"点「小闹钟」寻路（{hit[2]:.3f}）。", level="hit")

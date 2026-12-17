@@ -608,6 +608,7 @@
                 "battle_timeout_sec": 600,
                 "max_rounds": 24,
                 "settle_grace": 0.05,
+                "enter_grace": 0.10,
                 "still_end_sec": 20,
                 "still_diff": 6.0,
                 "enter_retry_max": 3,
