@@ -151,6 +151,8 @@ class WeeklyBaseTask(Task):
         regions = tc.get("regions", {})
         if not regions.get("activity_list"):
             problems.append("『活动列表区域』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
+        if not regions.get("activity_card"):
+            problems.append("『活动列表卡片大小』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
         templates = tc.get("templates", {})
         # 必标模板直接取 CALIBRATION spec（不写死列表）—— 否则 spec 加了行、preflight 忘了加，
         # 就会变成「向导里让标、preflight 不查」，缺失也能开跑，最后卡在运行期才发现。
@@ -490,7 +492,7 @@ class WeeklyBaseTask(Task):
             grab_fn=ctx.window.grab_screen,
             should_stop=ctx.should_stop,
             sleep=lambda s: self._interruptible_sleep(ctx, self._jitter(s, ctx)),
-            scroll_step=loop.get("scroll_step", -3),
+            scroll_step=self._activity_scroll_step(ctx, list_region, loop),
             max_tries=max(1, loop.get("scroll_max_tries", 8)),
             settle_sec=loop.get("scroll_settle_sec", 0.35),
             reset_to_top=loop.get("scroll_reset_top", True),
@@ -572,7 +574,7 @@ class WeeklyBaseTask(Task):
         return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
                                          self.flags.get("join_button"),
                                          self.flags.get("card"),
-                                         max_follow_cap=loop.get("join_same_row_px", 55))
+                                         max_follow_cap=self._join_row_half(ctx, loop))
 
     def _scene_rect(self, ctx, regions):
         region = regions.get("scene")

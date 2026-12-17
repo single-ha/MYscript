@@ -112,7 +112,7 @@ class SecretRealmTask(Task):
         templates = tc.get("templates", {})
 
         # activity_list 属公共区域（全任务共用），在「任务配置」页标定；task_config 已把 tasks.shared 叠加进来，直接读即可
-        for rk, label in [("activity_list", "活动列表区域")]:
+        for rk, label in [("activity_list", "活动列表区域"), ("activity_card", "活动列表卡片大小")]:
             if not regions.get(rk):
                 problems.append(f"『{label}』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
 
@@ -368,7 +368,7 @@ class SecretRealmTask(Task):
             grab_fn=ctx.window.grab_screen,
             should_stop=ctx.should_stop,
             sleep=lambda s: self._interruptible_sleep(ctx, self._jitter(s, ctx)),
-            scroll_step=loop.get("scroll_step", -3),
+            scroll_step=self._activity_scroll_step(ctx, list_region, loop),
             max_tries=max(1, loop.get("scroll_max_tries", 8)),
             settle_sec=loop.get("scroll_settle_sec", 0.35),
             reset_to_top=loop.get("scroll_reset_top", True),
@@ -795,7 +795,7 @@ class SecretRealmTask(Task):
         return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
                                           self.flags.get("join_button"),
                                           self.flags.get("sr_entry"),
-                                          max_follow_cap=loop.get("join_same_row_px", 55))
+                                          max_follow_cap=self._join_row_half(ctx, loop))
 
     def _load_flags(self, tc):
         templates = tc.get("templates", {})

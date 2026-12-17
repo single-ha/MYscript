@@ -108,7 +108,7 @@ class ConfigPage(ctk.CTkFrame):
         row += 1
 
         row = self._section(scroll, row, "shared", "🌐 公共区域 · 活动/背包/主界面共享标定",
-                            "活动列表/背包列表、战斗标识、小闹钟、主界面图标等跨任务共享资源，标定一次全任务通用；"
+                            "活动列表/活动卡片大小/背包列表、战斗标识、小闹钟、主界面图标等跨任务共享资源，标定一次全任务通用；"
                             "拓印临摹资产在工具页「拓印」里单独标。")
         self._shared_card = SharedCalibrationCard(scroll, self.app)
         self._shared_card.grid(row=row, column=0, sticky="ew", padx=2, pady=(0, 12))
@@ -308,7 +308,7 @@ class SharedCalibrationCard(ctk.CTkFrame):
         txt = ctk.CTkFrame(head, fg_color="transparent")
         txt.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(txt, text="公共区域（全局共享）", font=self.fonts["h2"], text_color=T.TEXT).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(txt, text="活动列表/背包列表、战斗标识、小闹钟、「确定」/「购买」/「使用」按钮、红/蓝补充弹窗标识、主界面图标：标一次全任务通用。",
+        ctk.CTkLabel(txt, text="活动列表/活动卡片大小/背包列表、战斗标识、小闹钟、「确定」/「购买」/「使用」按钮、红/蓝补充弹窗标识、主界面图标：标一次全任务通用。",
                      font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left", anchor="w").grid(
             row=1, column=0, sticky="ew", pady=(2, 0))
         btns = ctk.CTkFrame(head, fg_color="transparent")

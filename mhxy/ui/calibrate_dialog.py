@@ -36,6 +36,10 @@ _VIRTUAL_SPECS = {
         "regions": [
             ("activity_list", "活动列表区域（所有任务共用）",
              "「活动」界面里那片卡片列表，滚轮在此翻找卡片。只标一次，宝图/运镖/秘境降妖/三界奇缘/抓鬼/刷副本全部通用。"),
+            ("activity_card", "活动列表卡片大小（所有任务共用）",
+             "框选活动列表里的【一整张活动卡片】（含图标/文字/右侧「参加」按钮，贴齐卡片四边），只取宽高 w/h："
+             "滚轮翻页按列表区域高度÷卡片高度计算，找「参加」按钮的行带容差/列数/贴边判定也按卡片宽高计算。"
+             "只标一次，所有用活动列表的任务通用。"),
             ("bag_list", "背包列表区域（所有任务共用）",
              "打开背包后那片物品列表，滚轮在此翻找道具。只标一次，宝图挖宝/整理背包通用。"),
             # 拓印临摹资产（tuoying_area / tuoying_title / tuoying_upload）已迁到「工具」页「拓印」（tasks.tuoying），
@@ -367,7 +371,8 @@ class CalibrateDialog(ctk.CTkToplevel):
             has_tuoying_region = any(it[0] == "tuoying_area" for it in regions)
             rhint_text = "这些只是记录屏幕上一块位置（坐标），本身没有图片；标好会显示「● 已框选」和具体坐标 [x,y,w,h]。"
             if has_shared:
-                rhint_text += "「活动列表区域 / 背包列表区域」是所有任务【共用】的区域：在这里标一次，宝图/运镖/秘境/奇缘/抓鬼/刷副本等各任务自动通用。"
+                rhint_text += ("「活动列表区域 / 活动列表卡片大小 / 背包列表区域」是所有任务【共用】的区域："
+                               "在这里标一次，宝图/运镖/秘境/奇缘/抓鬼/刷副本/周常等各任务自动通用。")
             if has_tuoying_region:
                 rhint_text += "「拓印描摹绘制区（可选）」刷副本遇拓印临摹时自动描；不标=遇弹窗转手动。"
             rhint = ctk.CTkLabel(rcard, text=rhint_text,
@@ -486,7 +491,7 @@ class CalibrateDialog(ctk.CTkToplevel):
 
     # ---- 区域标定 ----
     def _shared_tc(self):
-        """共享公共区域配置块（tasks.shared）：activity_list/bag_list 标定都写这里。"""
+        """共享公共区域配置块（tasks.shared）：activity_list/activity_card/bag_list 标定都写这里。"""
         return cfg_mod.task_config(self.cfg, "shared")
 
     def _target_regions(self, key):
@@ -603,8 +608,13 @@ class CalibrateDialog(ctk.CTkToplevel):
             hits = vision.match_multi(scene, crop, cfg_mod.match_threshold(self.cfg), nms_iou=0.05, max_hits=32)
             if not hits:
                 return
-            # 合并同格：横距 < 1/3 列宽、纵距 < 半屏画高算同一格（一个卡面可能出两个紧邻峰值）
-            col_w = rect[2] / max(1, int((dc.get("loop") or {}).get("activity_columns", 2)))
+            # 合并同格：横距 < 0.6 列宽、纵距 < 0.35 画高算同一格（一个卡面可能出两个紧邻峰值）
+            # 列宽优先按公共标定的活动卡片宽度推导，未标卡片回退旧 activity_columns。
+            card = (dc.get("regions") or {}).get("activity_card")
+            if card and len(card) >= 4 and card[2] > 0:
+                col_w = rect[2] / max(1, int(round(rect[2] / float(card[2]))))
+            else:
+                col_w = rect[2] / max(1, int((dc.get("loop") or {}).get("activity_columns", 2)))
             cells = []
             for (cx, cy, s) in hits:
                 merged = False

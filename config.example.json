@@ -198,6 +198,7 @@
         "shared": {
             "regions": {
                 "activity_list": null,
+                "activity_card": null,
                 "bag_list": null
             },
             "templates": {
@@ -282,13 +283,13 @@
         },
         "treasure_map": {
             "loop": {
-                "time_limit_min": 30,
                 "match_threshold": 0.9,
                 "tick_interval_sec": 0.6,
                 "still_diff": 8.0,
                 "collect_idle_sec": 4.0,
+                "collect_timeout_sec": 1800,
                 "dialog_timeout_sec": 30,
-                "dig_timeout_sec": 120,
+                "dig_timeout_sec": 1200,
                 "scroll_step": -3,
                 "scroll_max_tries": 8,
                 "scroll_settle_sec": 0.35,

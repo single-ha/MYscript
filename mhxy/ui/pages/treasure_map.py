@@ -50,10 +50,12 @@ class TreasureMapConfig(ctk.CTkFrame):
         self.lbl_calib.pack(fill="x", padx=16, pady=(8, 0))
         bind_wraplength(self.lbl_calib)
 
-        self.var_time, _ = param_entry(card, self.fonts, "时间上限（分钟）", "30", self._on_time_limit,
-                                       tooltip="跑满这么久即收尾停（到点自动领完当前一张图）。0=不限时")
-        self.var_still, _ = param_entry(card, self.fonts, "静止判定（秒）", "8", self._on_still_diff,
-                                        tooltip="挖宝后画面静止超过这么多秒判定挖完（模板总是能认，此值保守点即可）")
+        self.var_collect, _ = param_entry(card, self.fonts, "收集阶段超时（秒）", "1800",
+                                          self._on_collect_timeout,
+                                          tooltip="进入收集阶段后超过这么多秒仍判不到静止，按已收集完处理并转入挖宝（兜底）")
+        self.var_dig, _ = param_entry(card, self.fonts, "挖宝阶段超时（秒）", "1200",
+                                      self._on_dig_timeout,
+                                      tooltip="单张挖宝（含战斗）超过这么多秒仍无进展，就回开背包确认")
 
         ctk.CTkFrame(card, fg_color="transparent", height=14).pack()
 
@@ -64,8 +66,8 @@ class TreasureMapConfig(ctk.CTkFrame):
         self.app.cfg = cfg_mod.load_config()
         tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
         loopc = tc.get("loop", {})
-        self.var_time.set(str(loopc.get("time_limit_min", 30)))
-        self.var_still.set(str(loopc.get("still_diff", 8)))
+        self.var_collect.set(str(loopc.get("collect_timeout_sec", 1800)))
+        self.var_dig.set(str(loopc.get("dig_timeout_sec", 1200)))
         regions = tc.get("regions", {})
         templates = tc.get("templates", {})
         spec = getattr(get_task(self.TASK_NAME), "CALIBRATION", None) or {}
@@ -77,11 +79,13 @@ class TreasureMapConfig(ctk.CTkFrame):
         self.lbl_calib.configure(text=txt, text_color=color)
 
     # ---- 参数保存（改动即保存）----
-    def _on_time_limit(self, raw):
-        self._save_loop(raw, "time_limit_min", lambda v: max(0, int(float(v))), "30", self.var_time)
+    def _on_collect_timeout(self, raw):
+        self._save_loop(raw, "collect_timeout_sec", lambda v: max(1, int(float(v))),
+                        1800, self.var_collect)
 
-    def _on_still_diff(self, raw):
-        self._save_loop(raw, "still_diff", lambda v: max(0.5, float(v)), "8", self.var_still)
+    def _on_dig_timeout(self, raw):
+        self._save_loop(raw, "dig_timeout_sec", lambda v: max(1, int(float(v))),
+                        1200, self.var_dig)
 
     def _save_loop(self, raw, key, clamp, default, var):
         try:

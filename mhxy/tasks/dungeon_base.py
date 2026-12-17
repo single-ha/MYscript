@@ -189,6 +189,8 @@ class DungeonBaseTask(TuoyingFlow, Task):
         regions = tc.get("regions", {})
         if not regions.get("activity_list"):
             problems.append("『活动列表区域』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
+        if not regions.get("activity_card"):
+            problems.append("『活动列表卡片大小』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
         templates = tc.get("templates", {})
         # 必标模板：通用必标项之外，再剔除「本副本类型用不到」的类型专属项（见 _extra_optional_template_keys）。
         # entry_xiashi 对两类都可选（侠士本可兜底用普通卡，见 probe），统一在此排除。
@@ -849,7 +851,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
             grab_fn=ctx.window.grab_screen,
             should_stop=ctx.should_stop,
             sleep=lambda s: self._interruptible_sleep(ctx, self._jitter(s, ctx)),
-            scroll_step=loop.get("scroll_step", -3),
+            scroll_step=self._activity_scroll_step(ctx, list_region, loop),
             max_tries=max(1, loop.get("scroll_max_tries", 8)),
             settle_sec=loop.get("scroll_settle_sec", 0.35),
             reset_to_top=loop.get("scroll_reset_top", True),
@@ -969,7 +971,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
         return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
                                          self.flags.get("join_button"),
                                          self.flags.get(self._card_key()),
-                                         max_follow_cap=loop.get("join_same_row_px", 55))
+                                         max_follow_cap=self._join_row_half(ctx, loop))
 
 
 class XiashiDungeonTask(DungeonBaseTask):

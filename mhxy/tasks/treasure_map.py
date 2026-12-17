@@ -28,7 +28,7 @@
 导航靠 ctx.send_hotkey(动作名)（键位在 config.hotkeys，用户需按游戏「系统设置-快捷键」核对）；
 无快捷键的入口（如活动）降级为点标定坐标。滑动用鼠标滚轮。
 
-停止：①所有号背包都挖空自然结束(主)②时间上限分钟(安全网)③手动停止/鼠标甩左上角 failsafe。
+停止：①所有号背包都挖空自然结束(主)②手动停止/鼠标甩左上角 failsafe。
 任务始终实跑（无演练模式）；先预飞自检模板齐全再开跑。
 """
 
@@ -111,7 +111,8 @@ class TreasureMapTask(TuoyingFlow, Task):
 
         # 活动列表区/背包区属公共区域（全任务共用），已在「任务配置」页标定；这里只判若任务命名空间
         # 还残留旧值则无需重标，且 task_config 已把 tasks.shared 叠加进来，直接 regions.get 即可。
-        for rk, label in [("activity_list", "活动列表区域"), ("bag_list", "背包列表区域")]:
+        for rk, label in [("activity_list", "活动列表区域"), ("activity_card", "活动列表卡片大小"),
+                          ("bag_list", "背包列表区域")]:
             if not regions.get(rk):
                 problems.append(f"『{label}』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
 
@@ -154,10 +155,7 @@ class TreasureMapTask(TuoyingFlow, Task):
         multi = ctx.cfg.get("targets", {}).get("multi", False)
         switch_delay = ctx.cfg.get("targets", {}).get("switch_delay_sec", 0.15)
         tick = loop.get("tick_interval_sec", 0.6)
-
-        time_limit = loop.get("time_limit_min", 0) or 0
         start_ts = time.time()
-        deadline = start_ts + time_limit * 60 if time_limit > 0 else None
 
         if not self._is_admin():
             ctx.log("⚠ 当前非管理员权限：游戏在前台时鼠标/键盘注入可能被 UIPI 拦截。"
@@ -172,21 +170,19 @@ class TreasureMapTask(TuoyingFlow, Task):
             hint = "手动打开对应界面，看日志能否认出 宝图入口/参加按钮/听听无妨/战斗/下一张/藏宝图"
             ctx.log("演练模式：不会真正推进副本，仅对各号当前屏幕循环做『各标志识别自检』。"
                     + hint + ("（多号逐个扫描）" if multi else "") + "。", level="warn")
-            self._dry_run_selfcheck(ctx, contexts, multi, regions, threshold, switch_delay, deadline)
+            self._dry_run_selfcheck(ctx, contexts, multi, regions, threshold, switch_delay)
             return
 
         ctx.log("★ 实战模式：会真开活动、真用宝图、真领奖；各号自动判『已有宝图』则跳过领取直接挖 ★",
                 level="warn")
         ctx.log(f"★ {('多开轮转 ' + str(len(contexts)) + ' 个号' if multi else '单号')}，"
                 "号与号之间逐步轮转；每号终止条件=背包藏宝图挖空 ★", level="warn")
-        if time_limit > 0:
-            ctx.log(f"时间上限 {time_limit} 分钟（到点自停）。主终止条件是各号背包藏宝图挖空。")
 
         records = [self._new_record(c) for c in contexts]
         rotation.run_rotation(self._make_rotation(
             ctx, records,
             lambda rec: self._step_once(rec["ctx"], rec, loop, regions, threshold),
-            multi, switch_delay, tick, time_limit))
+            multi, switch_delay, tick))
 
         if all(r["done"] for r in records):
             ctx.log("所有号都已挖空/结束。")
@@ -344,7 +340,7 @@ class TreasureMapTask(TuoyingFlow, Task):
             grab_fn=ctx.window.grab_screen,
             should_stop=ctx.should_stop,
             sleep=lambda s: self._interruptible_sleep(ctx, self._jitter(s, ctx)),
-            scroll_step=loop.get("scroll_step", -3),
+            scroll_step=self._activity_scroll_step(ctx, list_region, loop),
             max_tries=max(1, loop.get("scroll_max_tries", 8)),
             settle_sec=loop.get("scroll_settle_sec", 0.35),
             reset_to_top=loop.get("scroll_reset_top", True),
@@ -503,7 +499,7 @@ class TreasureMapTask(TuoyingFlow, Task):
 
     # ---- 阶段 B：挖宝监控（盯「使用」续挖；长时间无弹窗且静止→这批挖完，回开背包确认）----
     def _do_digging(self, ctx, rec, loop, regions, threshold):
-        per_map_timeout = loop.get("dig_timeout_sec", 120)
+        per_map_timeout = loop.get("dig_timeout_sec", 1200)
         idle_need = loop.get("collect_idle_sec", 4.0)
         still_diff = loop.get("still_diff", _STILL_DIFF)
         scene_rect = self._scene_rect(ctx, regions)
@@ -638,7 +634,7 @@ class TreasureMapTask(TuoyingFlow, Task):
         return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
                                           self.flags.get("join_button"),
                                           self.flags.get("flag_treasure_entry"),
-                                          max_follow_cap=loop.get("join_same_row_px", 55))
+                                          max_follow_cap=self._join_row_half(ctx, loop))
 
     def _load_flags(self, tc):
         templates = tc.get("templates", {})
@@ -722,8 +718,7 @@ class TreasureMapTask(TuoyingFlow, Task):
         self._interruptible_sleep(ctx, self._jitter(0.3, ctx))
         return True
 
-    def _dry_run_selfcheck(self, ctx, contexts, multi, regions, threshold, switch_delay,
-                           deadline):
+    def _dry_run_selfcheck(self, ctx, contexts, multi, regions, threshold, switch_delay):
         """演练：周期性对【每个号】当前屏幕识别各标志，报告命中，便于用户验证模板/阈值。
         是否已有宝图走运行期自动判，故阶段A(宝图入口/参加/听听无妨)与阶段B(下一张/藏宝图)标志全自检。"""
         keys = [("flag_treasure_entry", "宝图入口"), ("join_button", "参加按钮"),
@@ -731,9 +726,6 @@ class TreasureMapTask(TuoyingFlow, Task):
                 ("flag_next_map", "使用"), ("treasure_item", "藏宝图"),
                 ("flag_bag_arrange", "整理按钮")]
         while not ctx.should_stop():
-            if deadline and time.time() >= deadline:
-                ctx.log("演练时间上限到，停止。")
-                break
             for wctx in contexts:
                 if ctx.should_stop():
                     break

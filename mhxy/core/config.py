@@ -31,8 +31,10 @@ RECORDINGS_DIR = DATA_ROOT / "recordings"
 LOGS_DIR = DATA_ROOT / "logs"
 
 # 跨任务【共用】的区域键（见 tasks.shared.regions）：在任意任务页标定一次全任务通用。
-SHARED_REGION_KEYS = ("activity_list", "bag_list")
-SHARED_REGION_LABELS = {"activity_list": "活动列表区域", "bag_list": "背包列表区域"}
+SHARED_REGION_KEYS = ("activity_list", "activity_card", "bag_list")
+SHARED_REGION_LABELS = {"activity_list": "活动列表区域",
+                        "activity_card": "活动列表卡片大小",
+                        "bag_list": "背包列表区域"}
 
 # 拓印临摹资产（存 tasks.tuoying，在「工具」页「拓印」里标定，所有副本共用）：
 # 点「进入」偶发的「拓印」临摹弹窗（队长窗）的标题/上传按钮模板。可选：标了刷副本遇弹窗自动描摹，
@@ -179,16 +181,16 @@ def task_template_rel(task_name, key):
 # 各任务「就绪判定」还要查的共享区域键（这些键已从任务自身 CALIBRATION 移走、只在
 # 任务配置页「全局共享标定」卡里标定一次）。key 与任务名一致；dungeon 指共享 tasks.dungeon。
 TASK_SHARED_REQ = {
-    "escort": ("activity_list",),
-    "secret_realm": ("activity_list",),
-    "sanjie": ("activity_list",),
-    "zhuagui": ("activity_list",),
-    "treasure_map": ("activity_list", "bag_list"),
-    "appreciation": ("activity_list",),
-    "dungeon": ("activity_list",),
-    "sect_gate": ("activity_list",),
-    "underwater": ("activity_list",),
-    "maze_tower": ("activity_list",),
+    "escort": ("activity_list", "activity_card"),
+    "secret_realm": ("activity_list", "activity_card"),
+    "sanjie": ("activity_list", "activity_card"),
+    "zhuagui": ("activity_list", "activity_card"),
+    "treasure_map": ("activity_list", "activity_card", "bag_list"),
+    "appreciation": ("activity_list", "activity_card"),
+    "dungeon": ("activity_list", "activity_card"),
+    "sect_gate": ("activity_list", "activity_card"),
+    "underwater": ("activity_list", "activity_card"),
+    "maze_tower": ("activity_list", "activity_card"),
 }
 
 # 各任务「就绪判定」还要查的共享模板键（tasks.shared.templates，同 TASK_SHARED_REQ 的语义，只是模板）。
@@ -641,18 +643,18 @@ DEFAULT_CONFIG = {
         # ---- 刷副本·宝图（一次性两阶段状态机；游戏自带自动战斗全托管，脚本只导航+监控+关键点击）----
         "treasure_map": {
             "loop": {
-                "time_limit_min": 30,        # 时间上限（分钟）安全网，0=不限；主终止是「背包挖空」
                 "match_threshold": 0.9,     # 标志模板匹配阈值
                 "tick_interval_sec": 0.6,    # 每次「截图→判状态」的节拍（带抖动）
                 "still_diff": 8.0,           # 收集/挖宝判「人物静止」的整屏帧差阈值：低于此算静止。
                                              #   太小→待机动画/周围走动/特效让永远判不到静止→误超时；
                                              #   运行日志会实时打印真实帧差，照着设到静止<阈值<走动即可。
                 "collect_idle_sec": 4.0,     # 收集阶段：人物连续静止这么久且非战斗非对话→判定收集完成
-                "collect_timeout_sec": 1800, # 收集阶段整体超时（更宽松兜底）：超时仍未判到静止
+                "collect_timeout_sec": 1800, # 收集阶段超时（界面可调，更宽松兜底）：超时仍未判到静止
                                              #   → 按「已收集完」转挖宝；2026-10-31 由 600 延长到 1800，
                                              #   平时仍以帧差静止判完成，此值只在帧差判不到时兜底
                 "dialog_timeout_sec": 30,    # 等 NPC 对话框出现的超时
-                "dig_timeout_sec": 120,      # 单张挖宝（含战斗）超时
+                "dig_timeout_sec": 1200,     # 挖宝阶段超时（界面可调，默认 20 分钟）：单张挖宝（含战斗）超时，
+                                             #   超时回开背包确认
                 "scroll_step": -3,           # 每次滚轮格数（负=向下翻）
                 "scroll_max_tries": 8,       # 滑动找目标最多翻几屏，超了仍没找到→兜底
                 "scroll_settle_sec": 0.35,   # 每滚一屏后等画面落定再重找的间隔（带抖动）。
@@ -918,6 +920,8 @@ DEFAULT_CONFIG = {
         "shared": {
             "regions": {
                 "activity_list": None,   # 「活动」界面里那一片卡片列表（滚轮翻找副本/运镖/宝图等入口）
+                "activity_card": None,   # 活动列表里【一整张活动卡片】的框（只取宽高 w/h）：滚动步数按列表高÷卡高、
+                                         #   找「参加」行带按卡高×0.55、列数/列宽按列表宽÷卡宽计算；未标回退旧配置
                 "bag_list": None,        # 「背包」打开后那一片物品列表（滚轮翻找藏宝图/待整理物品）
             },
 "templates": {               # 跨任务共享模板，统一在「任务配置」页「全局共享标定」卡标定一次：
@@ -1258,6 +1262,8 @@ def load_config():
         save_config(cfg)
     if _migrate_drop_nudge_step(cfg):
         save_config(cfg)
+    if _migrate_drop_treasure_time_limit(cfg):
+        save_config(cfg)
     return cfg
 
 
@@ -1279,6 +1285,16 @@ def _migrate_snipe_nonpremium_ocr(cfg):
         loop.pop("digit_threshold")
         changed = True
     return changed
+
+
+def _migrate_drop_treasure_time_limit(cfg):
+    """一次性迁移（2026-12-16）：宝图删除总时间上限配置 time_limit_min（界面改为暴露收集/挖宝
+    两阶段超时）。清掉 tasks.treasure_map.loop 里的旧键。返回是否改动（改动由 load_config 存盘）。"""
+    loop = (((cfg.get("tasks") or {}).get("treasure_map") or {}).get("loop"))
+    if isinstance(loop, dict) and "time_limit_min" in loop:
+        loop.pop("time_limit_min", None)
+        return True
+    return False
 
 
 def _migrate_drop_nudge_step(cfg):
@@ -1791,8 +1807,8 @@ def task_config(cfg, task_name):
     if isinstance(tc.get("loop"), dict):
         tc["loop"]["match_threshold"] = match_threshold(cfg)
     # 把共享公共区域（tasks.shared.regions）叠加进本任务 regions：已标定的覆盖、空的不动。
-    # 「活动列表区/背包列表区」跨任务画面相同，统一在此叠加 → 在任意任务页标一次，所有任务
-    # （运行时读取 + 各页就绪判定 + 标定状态）一律自动通用，无需逐任务标定。
+    # 「活动列表区/活动列表卡片大小/背包列表区」跨任务画面相同，统一在此叠加 → 在任意任务页标一次，
+    # 所有任务（运行时读取 + 各页就绪判定 + 标定状态）一律自动通用，无需逐任务标定。
     if task_name != "shared":
         shared_r = (cfg.get("tasks", {}) or {}).get("shared", {}) or {}
         shared_r = shared_r.get("regions") or {}

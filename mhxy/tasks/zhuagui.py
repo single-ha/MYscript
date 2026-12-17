@@ -127,6 +127,8 @@ class ZhuaguiTask(Task):
         regions = tc.get("regions", {})
         if not regions.get("activity_list"):
             problems.append("『活动列表区域』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
+        if not regions.get("activity_card"):
+            problems.append("『活动列表卡片大小』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
         templates = tc.get("templates", {})
         # gg_next（确定按钮）已迁公共标定，其就绪检查走 TASK_SHARED_TPL_REQ
         # （ui 卡片 shared_template_hint），不再列入本任务私有必需模板；这里只校验仍归抓鬼私有的模板。
@@ -656,7 +658,7 @@ class ZhuaguiTask(Task):
             grab_fn=grab_captain,
             should_stop=ctx.should_stop,
             sleep=lambda s: self._interruptible_sleep(ctx, self._jitter(s, ctx)),
-            scroll_step=loop.get("scroll_step", -3),
+            scroll_step=self._activity_scroll_step(ctx, list_region, loop),
             max_tries=max(1, loop.get("scroll_max_tries", 8)),
             settle_sec=loop.get("scroll_settle_sec", 0.35),
             reset_to_top=loop.get("scroll_reset_top", True),
@@ -868,4 +870,5 @@ class ZhuaguiTask(Task):
         抓鬼卡片为 gg_entry；参加按钮用公共标定 join_button。"""
         return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
                                          self.flags.get("join_button"),
-                                         self.flags.get("gg_entry"))
+                                         self.flags.get("gg_entry"),
+                                         max_follow_cap=self._join_row_half(ctx, loop))

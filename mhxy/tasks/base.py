@@ -633,6 +633,61 @@ class Task:
             self._hpmp_busy = False
         return True
 
+    def _activity_card_size(self, ctx):
+        """公共标定里的活动列表整卡宽高 (w, h)；未标定/非法返回 None。
+        存于 tasks.shared.regions.activity_card（[x,y,w,h]，只取 w/h）。"""
+        shared = (((getattr(ctx, "cfg", None) or {}).get("tasks", {}) or {}).get("shared", {}) or {})
+        reg = (shared.get("regions") or {}).get("activity_card")
+        try:
+            if reg and len(reg) >= 4:
+                w, h = float(reg[2]), float(reg[3])
+                if w > 0 and h > 0:
+                    return w, h
+        except (TypeError, ValueError):
+            pass
+        return None
+
+    def _activity_scroll_step(self, ctx, list_region, loop):
+        """活动列表单次滚轮格数：按「列表区域高度 ÷ 卡片高度」算可见行数，每次滚 max(1, 行数-1) 格
+        （保留一行重叠防漏卡）；方向沿用旧 scroll_step 的符号（负=向下翻）。未标卡片回退旧配置。"""
+        fallback = int(loop.get("scroll_step", -3))
+        card = self._activity_card_size(ctx)
+        if card is None or not list_region or len(list_region) < 4:
+            return fallback
+        try:
+            list_h = float(list_region[3])
+        except (TypeError, ValueError):
+            return fallback
+        if list_h <= 0:
+            return fallback
+        rows = max(1, int(round(list_h / card[1])))
+        step = max(1, rows - 1)
+        return -step if fallback <= 0 else step
+
+    def _join_row_half(self, ctx, loop):
+        """找「参加/完成」允许的纵向行带半高：已标卡片大小按 card_h×0.55 计算，
+        未标定回退旧配置 join_same_row_px。"""
+        card = self._activity_card_size(ctx)
+        if card is not None:
+            return max(10.0, card[1] * 0.55)
+        return max(10.0, float(loop.get("join_same_row_px", 55)))
+
+    def _activity_col_geom(self, ctx, list_w, loop):
+        """活动列表的 (列数, 列宽)：已标卡片大小按「列表宽 ÷ 卡片宽」取整算列数、均分列宽；
+        未标定回退旧配置 activity_columns。"""
+        try:
+            w = float(list_w)
+        except (TypeError, ValueError):
+            w = 0.0
+        if w <= 0:
+            return 1, 1.0
+        card = self._activity_card_size(ctx)
+        if card is not None:
+            cols = max(1, int(round(w / card[0])))
+        else:
+            cols = max(1, int(loop.get("activity_columns", 2)))
+        return cols, w / cols
+
     def _find_join_ready(self, ctx, rec, list_region, entry_xy, threshold, loop, entry_tpl=None):
         """找「参加」按钮。认出卡片但按钮没匹配上，最常见原因是卡片贴着列表区域上/下缘只露了半张、
         按钮那半在裁剪线外（或按钮与条目中心有纵向错位、没进查找条带）。别猜精确几何：只要没找到
@@ -684,16 +739,16 @@ class Task:
             return None
         return self._find_join_in_column(
             ctx, list_region, entry_screen_xy, threshold, loop,
-            done_tpl, entry_tpl, max_follow_cap=loop.get("join_same_row_px", 55)
+            done_tpl, entry_tpl, max_follow_cap=self._join_row_half(ctx, loop)
         )
 
     def _capture_join_unknown(self, ctx, list_region, entry_screen_xy, loop, force=False):
         """认出卡片但「参加/完成」都没命中：业务留证图（captures/，不受 debug_log 控制）。
 
         图上直接标出**查找范围**（user 拍板 2026-10-28）：黄框=该卡片所在列（整列枚举「参加」
-        的范围）、青框=卡片行 ±join_same_row_px 的行带（只认本行按钮，越界就拒点）、
-        红十字=认出的卡片中心；再用低阈值(0.5)把「近失」候选画成框+分数——一眼能分清是
-        「真没有按钮」还是「有按钮但分数/位置没达阈值」，不用再翻调试日志猜。"""
+        的范围）、青框=卡片行 ±行带半高（按卡片高度计算；未标卡片回退 join_same_row_px）的行带
+        （只认本行按钮，越界就拒点）、红十字=认出的卡片中心；再用低阈值(0.5)把「近失」候选画成
+        框+分数——一眼能分清是「真没有按钮」还是「有按钮但分数/位置没达阈值」，不用再翻调试日志猜。"""
         now = time.time()
         cool = float(loop.get("join_unknown_capture_cooldown_sec", 8.0))
         if not force and now - getattr(self, "_join_unknown_ts", 0.0) < max(0.0, cool):
@@ -705,12 +760,11 @@ class Task:
             return
         sh, sw = scene.shape[0], scene.shape[1]
         ex, ey = int(entry_screen_xy[0] - rect[0]), int(entry_screen_xy[1] - rect[1])
-        cols = max(1, int(loop.get("activity_columns", 2)))
-        col_w = sw / cols if cols else sw
+        cols, col_w = self._activity_col_geom(ctx, sw, loop)
         col_i = min(cols - 1, max(0, int(ex // col_w))) if col_w else 0
         x0 = max(0, int(round(col_i * col_w)))
         x1 = min(sw, int(round((col_i + 1) * col_w)))
-        half = max(10.0, float(loop.get("join_same_row_px", 55)))
+        half = self._join_row_half(ctx, loop)
         ry0, ry1 = max(0, int(ey - half)), min(sh - 1, int(ey + half))
         join_tpl = self.flags.get(JOIN_BUTTON_TPL_KEY)
         marks = []
@@ -747,13 +801,14 @@ class Task:
         全局识别阈值 threshold 滤掉背景噪声——实测真按钮 0.90+，噪点 ~0.38），按「垂直距离
         离条目中心最近的按钮」取目标，且距离须 ≤ max_follow（≈0.55×该列行距中位数、下限
         60px）——超出容差 = 该行按钮不在可视区（卡片贴列表边缘被裁/按钮状态不同），返回
-        None 交由上层微滚或告警。整列裁剪只扫条目所在列，天然满足「卡片列内找、不跨列点
-        右邻」。
+        None 交由上层微滚或告警。整列裁剪只扫条目所在列（列数/列宽按公共标定卡片宽度推导，
+        未标回退 activity_columns），天然满足「卡片列内找、不跨列点右邻」。
 
         坑（实测踩过）：列里某些卡片的按钮当帧没匹配上（分数<阈值/状态不同），整列命中变得
         稀疏，行距中位数被拉大 → max_follow 被撑到 ~95px，于是「最近那枚」会变成**隔壁行**的
-        按钮（曾 d=65 点到上一行运镖卡的「参加」进错活动）。传 max_follow_cap（如 55）把容差
-        钉死在卡片一行之内：本行按钮没匹配上就返回 None，宁可靠上层微滚重试，也不顺藤点隔壁。"""
+        按钮（曾 d=65 点到上一行运镖卡的「参加」进错活动）。传 max_follow_cap（卡片标定后为
+        card_h×0.55，未标回退 join_same_row_px）把容差钉死在卡片一行之内：本行按钮没匹配上就
+        返回 None，宁可靠上层微滚重试，也不顺藤点隔壁。"""
         if join_tpl is None:
             ctx.log("找「参加」失败：join 模板未标定。", level="warn")
             if self._debug_on(ctx):
@@ -770,8 +825,7 @@ class Task:
         sw, sh = scene.shape[1], scene.shape[0]
         ex_local = int(entry_screen_xy[0] - rx)
         ey_local = int(entry_screen_xy[1] - ry)
-        cols = max(1, int(loop.get("activity_columns", 2)))
-        col_w = sw / cols
+        cols, col_w = self._activity_col_geom(ctx, sw, loop)
         col_idx = min(cols - 1, max(0, int(ex_local // col_w)))
         x0 = max(0, int(round(col_idx * col_w)))
         x1 = min(sw, int(round((col_idx + 1) * col_w)))
@@ -789,8 +843,8 @@ class Task:
         gaps = sorted(ys[i + 1] - ys[i] for i in range(len(ys) - 1))
         gap = gaps[len(gaps) // 2] if gaps else 0
         max_follow = max(60.0, float(gap) * 0.55)
-        if max_follow_cap:
-            max_follow = min(max_follow, float(max_follow_cap))
+        cap = float(max_follow_cap) if max_follow_cap is not None else float(self._join_row_half(ctx, loop))
+        max_follow = min(max_follow, cap)
         best, best_d = None, None
         for (cx, cy, s) in hits:
             d = abs(cy - ey_local)
@@ -829,8 +883,12 @@ class Task:
         sh = scene.shape[0]
         if sh < 1:
             return None
-        row_h = entry_tpl.shape[0] if entry_tpl is not None else 40
-        margin = max(40, int(row_h * 2))
+        card = self._activity_card_size(ctx)
+        if card is not None:
+            margin = max(40, int(round(card[1])))
+        else:
+            row_h = entry_tpl.shape[0] if entry_tpl is not None else 40
+            margin = max(40, int(row_h * 2))
         ey_local = int(entry_screen_xy[1] - rect[1])
         near_top = ey_local < margin
         near_bot = sh - ey_local < margin
@@ -965,11 +1023,10 @@ class Task:
         self._join_dbg_ts = now
         try:
             sh, sw = scene.shape[0], scene.shape[1]
-            scols = max(1, int(loop.get("activity_columns", 2)))
-            col_w = sw / scols
+            scols, col_w = self._activity_col_geom(ctx, sw, loop)
             x1 = int(round((col_idx + 1) * col_w))
             # 本行带（只认这一行按钮的纵向容差）：越界即「本行按钮没匹配上」，标注出来一眼可见
-            row_half = float(max_follow) if max_follow else float(loop.get("join_same_row_px", 55))
+            row_half = float(max_follow) if max_follow else float(self._join_row_half(ctx, loop))
             ry0 = max(0, int(ey_local - row_half))
             ry1 = min(sh - 1, int(ey_local + row_half))
             lo, loc = vision.best_score(col, join_tpl)
