@@ -681,8 +681,9 @@ class Task:
         """找「参加」按钮。认出卡片但按钮没匹配上，最常见原因是卡片贴着列表区域上/下缘只露了半张、
         按钮那半在裁剪线外（或按钮与条目中心有纵向错位、没进查找条带）。别猜精确几何：只要没找到
         按钮，就朝「让被裁那半滚进来」的方向微滚一格再找（方向按条目在区域上/下半区粗判），返回
-        "nudged" 让调用方原地重试；若识别到共享模板「完成标识」(join_done) 返回 "completed"；
-        连续微滚 nudge_max 次后仍「参加/完成」都找不到 → 留证截图(captures/)并返回 None 交由调用方告警一次+
+        "nudged" 让调用方原地重试；卡片贴/裁在列表上下缘时先微滚把整张卡露全，再判共享模板
+        「完成标识」(join_done)（命中返回 "completed"）；连续微滚 nudge_max 次后仍
+        「参加/完成」都找不到 → 留证截图(captures/)并返回 None 交由调用方告警一次+
         原地重试（scroll_search 的 STAY）。微滚计数记在 rec['_nudges']，命中/切到新屏即归零。
         子类须已实现 _find_join_on_row。返回：命中=(x,y,score)；微滚过="nudged"；否则 None。"""
         rec.setdefault("_join_warned", False)
@@ -690,20 +691,22 @@ class Task:
         if join is not None:
             rec["_nudges"] = 0
             return join
+        # 卡片贴/裁在列表上下缘时，先微滚把整张卡滚进来，再判「完成」：
+        # 半张卡可能只露出标题而「参加」按钮在裁剪线外，残留画面上的图标/文字又可能让
+        # 「完成」模板误命中——先微滚露出完整按钮区，避免把未完成的卡误判成已完成。
+        dirn = self._join_clip_dir(ctx, list_region, entry_xy, entry_tpl)
+        if dirn is not None and rec.setdefault("_nudges", 0) < loop.get("nudge_max", 4):
+            rec["_nudges"] += 1
+            self._nudge_list(ctx, list_region, dirn, loop)
+            return "nudged"
+        if dirn is None:
+            rec["_nudges"] = 0
         done = self._find_done_on_row(ctx, list_region, entry_xy, threshold, loop, entry_tpl=entry_tpl)
         if done is not None:
             rec["_nudges"] = 0
             rec["_join_warned"] = False
             ctx.log(f"认出卡片且识别到「完成」标识（{done[2]:.3f}）→ 该任务本号已完成。", level="hit")
             return "completed"
-        if rec.setdefault("_nudges", 0) < loop.get("nudge_max", 4):
-            dirn = self._join_clip_dir(ctx, list_region, entry_xy, entry_tpl)
-            if dirn is not None:
-                rec["_nudges"] += 1
-                self._nudge_list(ctx, list_region, dirn, loop)
-                return "nudged"
-            # 条目在区域内完整显示仍找不到按钮：不计入连拍（归零），由调用方告警+原地重试
-            rec["_nudges"] = 0
         self._capture_join_unknown(ctx, list_region, entry_xy, loop)
         return None
 
@@ -722,13 +725,15 @@ class Task:
         return tpl
 
     def _find_done_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop, entry_tpl=None):
-        """识别共享模板「完成标识」（join_done）：只在条目所属列/本行容差内找，防跨卡误判。"""
+        """识别共享模板「完成标识」（join_done）：只在条目所属列/本行容差内、且限于
+        卡片右侧状态/按钮区（列宽 55%~100%）里找，防跨卡或卡内图标/说明文字误判。"""
         done_tpl = self._shared_template(ctx, "join_done")
         if done_tpl is None:
             return None
         return self._find_join_in_column(
             ctx, list_region, entry_screen_xy, threshold, loop,
-            done_tpl, entry_tpl, max_follow_cap=self._join_row_half(ctx, loop)
+            done_tpl, entry_tpl, max_follow_cap=self._join_row_half(ctx, loop),
+            x_range=(0.55, 1.0),
         )
 
     def _capture_join_unknown(self, ctx, list_region, entry_screen_xy, loop, force=False):
@@ -780,7 +785,7 @@ class Task:
                 f"绿/橙框=低阈值候选及其分数）。", level="warn")
 
     def _find_join_in_column(self, ctx, list_region, entry_screen_xy, threshold, loop,
-                             join_tpl, entry_tpl=None, max_follow_cap=None):
+                             join_tpl, entry_tpl=None, max_follow_cap=None, x_range=None):
         """按「整列找参加按钮、取离卡片行最近那枚」定位——比纵向窄条裁剪稳得多。命中返回
         (screen_x, screen_y, score)，否则 None。
 
@@ -797,7 +802,10 @@ class Task:
         稀疏，行距中位数被拉大 → max_follow 被撑到 ~95px，于是「最近那枚」会变成**隔壁行**的
         按钮（曾 d=65 点到上一行运镖卡的「参加」进错活动）。传 max_follow_cap（卡片标定后为
         card_h×0.55，未标回退 join_same_row_px）把容差钉死在卡片一行之内：本行按钮没匹配上就
-        返回 None，宁可靠上层微滚重试，也不顺藤点隔壁。"""
+        返回 None，宁可靠上层微滚重试，也不顺藤点隔壁。
+
+        x_range=(lo, hi)：可选，只接受中心 x 落在列宽 lo~hi 比例区间内的命中
+        （「完成」标识只认卡片右侧状态/按钮区，防卡内图标/说明文字误判）。"""
         if join_tpl is None:
             ctx.log("找「参加」失败：join 模板未标定。", level="warn")
             if self._debug_on(ctx):
@@ -824,6 +832,11 @@ class Task:
         lo_thr = float(threshold)   # 直接沿用全局识别阈值（不再单独放宽到 0.7）
         hits = vision.match_multi(col, join_tpl, lo_thr, max_hits=64, sort_origin_top_left=True,
                                    template_name="join_button", task_name=self.name, window_rect=rect)
+        if hits and x_range is not None:
+            # 只在列内指定横向区间（如「完成」标识仅在卡片右侧状态/按钮区）接受命中
+            cw = float(x1 - x0)
+            lo_x, hi_x = float(x_range[0]) * cw, float(x_range[1]) * cw
+            hits = [h for h in hits if lo_x <= h[0] <= hi_x]
         if not hits:
             self._diag_join_miss(ctx, scene, rect, col, x0, col_idx, join_tpl,
                                  ex_local, ey_local, loop, hits, 0.0)

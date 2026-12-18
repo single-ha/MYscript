@@ -785,9 +785,11 @@ class DungeonBaseTask(TuoyingFlow, Task):
         self._click_daily_activity_tab(ctx, threshold)
         list_region = regions.get("activity_list")
         # 找「参加」的微滚计数/告警标志（开活动→参加一次性发起、不复用轮转 record，局部状态即可）
-        rec = {"_join_warned": False, "_nudges": 0, "_low_warned": False, "_fb_warned": False}
+        rec = {"_join_warned": False, "_nudges": 0, "_low_warned": False, "_fb_warned": False,
+               "_done_seen": None}
         # 找出卡片的模板优先级（类型专属，见 _entry_card_keys）：侠士本=侠士卡优先、普通卡兜底；
-        # 普通本只用普通卡。probe 里据此逐级取第一个达标的候选。
+        # 普通本只用普通卡。probe 里按优先级取本屏第一个有达标候选的模板，但同一模板可能
+        # 同屏命中多张卡，不能只认分数最高的那张（详见 probe 内逐张核对逻辑）。
         card_keys = self._entry_card_keys()
         # 找副本卡片直接用全局识别阈值（原「卡片专属阈值 card_match_threshold」已并入全局阈值）。
         card_cut = threshold
@@ -799,7 +801,8 @@ class DungeonBaseTask(TuoyingFlow, Task):
 
         def probe(scene, rect):
             # 卡片模板优先级：侠士本=侠士卡优先、普通卡兜底（两者「参加」后寻路到同一 NPC，进本后再按
-            # 侠士区标签页+第 N 个「进入」选对副本）；普通本只用普通卡。逐级取第一枚 ≥ card_cut 的候选。
+            # 侠士区标签页+第 N 个「进入」选对副本）；普通本只用普通卡。逐级找第一个有候选达到
+            # card_cut 的模板，取其本屏全部候选（下面逐张核对，不直接取 cands[0]）。
             seek = 0.55  # 低门槛捞本屏所有候选，区分「没卡在屏」与「有卡但分数不足」
             best_pick = None   # (key, tpl, sorted_cands)
             meta = None        # (最高分, key)：仅当全没达到 card_cut 时用于告警
@@ -837,23 +840,69 @@ class DungeonBaseTask(TuoyingFlow, Task):
                 ctx.log("侠士卡未识别到，用「普通副本卡」兜底（两者参加后寻路到同一 NPC，进本会自动选侠士区对应副本）。",
                         level="warn")
             rec["_low_warned"] = False
-            hit = cands[0]
-            entry_xy = (rect[0] + hit[0], rect[1] + hit[1])
-            r = self._find_join_ready(ctx, rec, list_region, entry_xy, threshold, loop,
-                                      entry_tpl=tpl)
-            if r == "completed":
-                ctx.log(f"找到副本卡片（{hit[2]:.3f}）且显示「完成」标识，判定本号该副本已完成。", level="hit")
-                return scan.ACCEPT, {"completed": True}
-            if r is not None and r != "nudged":
-                self.click_after_hit(ctx, r[0], r[1])
-                ctx.log(
-                    f"找到副本卡片（{hit[2]:.3f}）→ 点「参加」（{r[2]:.3f}）"
-                    f"，靶点屏内坐标：卡片=({hit[0]},{hit[1]})，「参加」=({r[0] - rect[0]},{r[1] - rect[1]})。",
-                    level="hit")
-                return scan.ACCEPT, r
-            if r != "nudged":
-                if not rec["_join_warned"]:
-                    rec["_join_warned"] = True
+            # 同一张共享模板可能同屏命中同标签区的多张副本卡（如普通副本1/2 的标题都含「普通」，
+            # 且都标成 entry_common）。不能按分数取 cands[0] 后直接判「完成」——已完成的副本1
+            # 分数可能更高，会把它的「完成」当成目标副本2的完成。改为逐张核对：
+            #   ① 先在所有候选卡各自所在列/行带里找「参加」；任一有就点它（参加后选择副本面板
+            #      仍按 enter_target.pos 选目标副本，点哪张同标签卡的参加不影响进哪个本）；
+            #   ② 都没有「参加」且卡片贴边时先微滚露全，再逐张找「完成」；
+            #   ③ 见到「完成」也不立刻下结论——继续向下翻找其它同模板卡，整段翻完都没有带
+            #      「参加」的，才以「完成」判定（防先翻到已完成的兄弟卡就跳过未完成的目标）；
+            #   ④ 同屏若还有既无「参加」也无「完成」的候选卡，先原地告警重试，不跳过它。
+            for (cx, cy, s) in cands:
+                entry_xy = (rect[0] + cx, rect[1] + cy)
+                join = self._find_join_on_row(ctx, list_region, entry_xy, threshold, loop)
+                if join is not None:
+                    rec["_nudges"] = 0
+                    rec["_join_warned"] = False
+                    rec["_done_seen"] = None
+                    self.click_after_hit(ctx, join[0], join[1])
+                    ctx.log(
+                        f"找到副本卡片（{s:.3f}）→ 点「参加」（{join[2]:.3f}）"
+                        f"，靶点屏内坐标：卡片=({cx},{cy})，「参加」=({join[0] - rect[0]},{join[1] - rect[1]})。",
+                        level="hit")
+                    return scan.ACCEPT, join
+            clip_dirn = None
+            for (cx, cy, s) in cands:
+                entry_xy = (rect[0] + cx, rect[1] + cy)
+                dirn = self._join_clip_dir(ctx, list_region, entry_xy, tpl)
+                if dirn is not None:
+                    clip_dirn = dirn
+                    break
+            if clip_dirn is not None and rec.setdefault("_nudges", 0) < loop.get("nudge_max", 4):
+                rec["_nudges"] += 1
+                self._nudge_list(ctx, list_region, clip_dirn, loop)
+                return scan.STAY, None
+            if clip_dirn is None:
+                rec["_nudges"] = 0
+            done_seen = None
+            unknown = None
+            for (cx, cy, s) in cands:
+                entry_xy = (rect[0] + cx, rect[1] + cy)
+                done = self._find_done_on_row(ctx, list_region, entry_xy, threshold, loop, entry_tpl=tpl)
+                if done is not None:
+                    if done_seen is None or s > done_seen[0]:
+                        done_seen = (s, cx, cy, done[2])
+                elif unknown is None:
+                    # 既无「参加」也无「完成」的候选卡：同屏若还见到别的已完成卡也不能跳过它
+                    unknown = (cx, cy, s)
+            if unknown is None and done_seen is not None:
+                rec["_done_seen"] = done_seen
+                rec["_nudges"] = 0
+                rec["_join_warned"] = False
+                return scan.SCROLL, None
+            if unknown is not None:
+                hx, hy, _hs = unknown
+            else:
+                hx, hy, _hs = cands[0]
+            self._capture_join_unknown(ctx, list_region, (rect[0] + hx, rect[1] + hy), loop)
+            if not rec["_join_warned"]:
+                rec["_join_warned"] = True
+                if done_seen is not None:
+                    ctx.log("同屏既有「完成」卡、又有卡片未识别到「参加/完成」（已自动微滚补全；"
+                            "检查公共标定 join_button/join_done 模板与阈值），原地重试，不直接判完成。",
+                            level="warn")
+                else:
                     ctx.log("认出卡片但「参加」按钮一直没出现（已自动微滚补全；检查公共标定 join_button 模板/阈值），原地重试。", level="warn")
             return scan.STAY, None
 
@@ -870,11 +919,16 @@ class DungeonBaseTask(TuoyingFlow, Task):
             reset_max=loop.get("scroll_reset_max", 20),
             log=ctx.log, label="活动列表")
         if res.found:
-            if isinstance(res.payload, dict) and res.payload.get("completed"):
-                return False
             self._interruptible_sleep(ctx, self._jitter(0.5, ctx))
             return True
         if res.stopped:
+            return False
+        done_seen = rec.get("_done_seen")
+        if done_seen is not None:
+            s, cx, cy, done_s = done_seen
+            ctx.log(f"找到副本卡片（{s:.3f}）且识别到「完成」标识（{done_s:.3f}），"
+                    f"整段活动列表未再找到带「参加」的同模板副本卡 → 判定本号该副本已完成。",
+                    level="hit")
             return False
         ctx.log("翻找副本卡片多次未果，中止。", level="error")
         return False
