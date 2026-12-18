@@ -328,11 +328,6 @@ class GameWindow:
                     return None
         return grab(rect)
 
-    def grab_window(self, region=None, activate=None):
-        """按窗口（或窗口内 [x,y,w,h] 区域）抓图的便捷入口：内部换算成屏幕矩形后走 grab_screen。"""
-        rect = self.region_to_screen_rect(region) if region else self.rect()
-        return self.grab_screen(rect, activate=activate)
-
     def resize_to(self, w, h, move_to=None):
         """把窗口尺寸还原到 [w, h]（可选 move_to=(left,top) 一并复位位置）。
         成功(尺寸误差≤4px)返回 True；否则返回 False（游戏锁分辨率档位时 resize 会被忽略）。
@@ -599,32 +594,6 @@ def window_at_point(title_substr, offset, x, y):
                 pass
     cands.sort(key=lambda wr: wr[1][2] * wr[1][3])   # 面积最小=最贴合
     return cands[0][0]
-
-
-def restore_targets_size(title_substr, offset, targets, base_size):
-    """把当前选中的目标窗口（单开1个/多开多个）逐个还原到 base_size=[w,h]。
-
-    复用 resolve_targets 选窗，保证和任务实际操作的是同一批号。操作每个号前先 activate()
-    切前台再 resize。返回 (ok_count, total, actual_sizes)：
-      - ok_count : 成功还原(尺寸误差≤4px)的号数
-      - total    : 选中的号数
-      - actual_sizes : 各号 resize 后的实际 [w,h]（窗口失效为 None），供上层判断是否真生效。
-    base_size 非法(空/非两元素)时返回 (0, 0, [])。
-    """
-    if not base_size or len(base_size) < 2:
-        return (0, 0, [])
-    w, h = int(base_size[0]), int(base_size[1])
-    wins = resolve_targets(title_substr, offset, targets)
-    ok = 0
-    actual = []
-    for win in wins:
-        win.activate()
-        success = win.resize_to(w, h)
-        r = win.rect()
-        actual.append([r[2], r[3]] if r else None)
-        if success:
-            ok += 1
-    return (ok, len(wins), actual)
 
 
 def normalize_windows_to_base(ctx, move_windows=False):

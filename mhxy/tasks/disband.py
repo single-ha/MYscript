@@ -52,7 +52,6 @@ class DisbandTask(Task):
 
     # ------------------------------------------------------------------
     def _run(self, ctx):
-        dc = ctx.task_cfg(_PARAM_NS)
         dry_run = False
         wins = ctx.select_windows()
         if not wins:

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """副本·70级普通（普通区）。逻辑与蹈海去基本相同，通用自 dungeon_base。"""
 
-from .dungeon_base import DungeonBaseTask, register
+from .dungeon_base import DungeonBaseTask
+from .base import register
 
 
 @register

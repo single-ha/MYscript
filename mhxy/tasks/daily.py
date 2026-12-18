@@ -40,7 +40,7 @@
 import subprocess
 import time
 
-from .base import (Task, register, get_task, dungeon_tasks, dungeon_display_names,
+from .base import (Task, register, get_task, dungeon_display_names,
                    enter_target_for)
 from .dungeon_base import DUNGEON_NS
 from ..core import recorder
@@ -74,8 +74,6 @@ ORGANIZE_STEP = "organize"
 ORGANIZE_STEP_TITLE = "自动整理背包"
 # 整条链里允许重复出现的伪步骤（组队/解散/整理）：去重、缺行补齐都不作用于它们。
 REPEATABLE_STEPS = TEAM_STEPS + [ORGANIZE_STEP]
-# 任何一个这类伪步骤出现，就视为「新结构链」：严格按存储绝对顺序执行、不按区重排。
-STRUCTURE_STEPS = TEAM_STEPS + [ORGANIZE_STEP]
 
 # 定时/关机：整条链各至多一个（单例），由引擎固定在链首/链尾生效；整理背包可重复。
 FLOW_TIMING_STEP = "timing"
@@ -710,7 +708,6 @@ class DailyTask(Task):
             ctx.log("「刷副本」未勾选任何副本，请在「日常」页「刷副本」步勾选，本步跳过。",
                     level="warn")
             return
-        tc = ctx.task_cfg(DUNGEON_NS)      # 副本共享命名空间（标定/演练/loop 全在这）
         total = len(names)
         done = 0
         for i, dname in enumerate(names, 1):

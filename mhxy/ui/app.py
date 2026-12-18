@@ -1003,32 +1003,6 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-    def restore_window_size(self, after=None):
-        """把选中的号窗口还原到标定时记录的基准尺寸（被手操拉大后一键复位）。"""
-        targets = self.cfg.get("targets", {})
-        base = targets.get("base_size")
-        if not base or len(base) < 2:
-            self.toast("请先标定一次，标定时会自动记录基准尺寸")
-            return
-        title = self.cfg.get("window_title", "梦幻西游")
-        offset = self.cfg.get("window_offset", [0, 0])
-        ok, total, actual = win_mod.restore_targets_size(title, offset, targets, base)
-        if total == 0:
-            self.toast(f"没找到/没选中目标窗口（标题含「{title}」），请先「选择窗口」")
-            return
-        w, h = int(base[0]), int(base[1])
-        if ok == total:
-            self.toast(f"已还原 {ok}/{total} 个号到 {w}×{h}")
-        else:
-            # 有号没还原成功——多半是游戏锁了分辨率档位，resize 被忽略
-            self.toast(f"还原 {ok}/{total} 个号；部分窗口可能不支持自由缩放")
-        self._game_connected = None   # 尺寸变了，强制下次 tick 刷新药丸
-        if callable(after):
-            try:
-                after()
-            except Exception:
-                pass
-
     # ---- 全局急停轮询：鼠标甩到屏幕左上角 或 急停组合键 → 停止一切任务 ----
     def _poll_hotkey(self):
         # 同 _tick：重注册放 finally，急停轮询绝不能因单次异常而永久停摆（否则热键/甩角急停失效，

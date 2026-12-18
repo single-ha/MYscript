@@ -31,11 +31,8 @@ from ...tasks.daily import (
     FLOW_TIMING_STEP, FLOW_SHUTDOWN_STEP, FLOW_SINGLE_STEPS, FLOW_STEPS,
     normalize_flow_steps, normalize_hhmm,
 )
-from ...core.config import SINGLE_TASK_ORDER
 from ..common import Card, Tooltip, bind_wraplength, required_regions, required_templates
 from .flow_items import TaskFlowItem, FlowControlItem
-
-_SINGLE_ORDER = list(SINGLE_TASK_ORDER)
 
 # 流程控制伪步骤名/标题统一来自 tasks.daily（引擎与本弹窗同源），这里只起别名便于本文件使用。
 FLOW_TIMING = FLOW_TIMING_STEP

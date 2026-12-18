@@ -16,7 +16,6 @@ run() 逐号把状态机一直推到 done（一气呵成）；make_chain_driver(
 import time
 
 from ..core import vision
-from ..core import window as win_mod
 from .base import Task, register
 
 _NS = "activity_reward"

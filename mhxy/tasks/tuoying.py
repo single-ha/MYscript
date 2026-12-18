@@ -328,7 +328,6 @@ class TuoyingTask(Task):
         if title_tpl is None:
             return None
         threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
-        last_seen = time.time()
         no_gone_since = None
         deadline = time.time() + upload_timeout + confirm_sec
         while not ctx.should_stop():
@@ -343,7 +342,6 @@ class TuoyingTask(Task):
                     return True          # 消失且确认窗口内不再出现
             else:
                 no_gone_since = None
-                last_seen = time.time()
             self._interruptible_sleep(ctx, self._jitter(0.25, ctx))
         return False
 

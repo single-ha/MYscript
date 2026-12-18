@@ -32,7 +32,6 @@ import datetime
 import cv2
 
 from . import vision
-from . import window as win_mod
 from . import rotation
 from . import scan
 from .config import CAPTURES_DIR, match_threshold

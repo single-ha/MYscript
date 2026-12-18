@@ -53,12 +53,11 @@
 import time
 
 from ..core import scan
-from ..core import scribble
 from ..core import vision
 from ..core import window as win_mod
 from ..core.teaming import (TeamFormation, TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES)
 from ..core.tuoying_flow import TuoyingFlow
-from .base import Task, register
+from .base import Task
 
 from ..ui import ui_state
 
@@ -108,13 +107,6 @@ DUNGEON_CALIBRATION = {
     ],
     "watchlist": False,
 }
-
-
-def share_tpl(cfg, key):
-    """读共享副本模板（tasks.dungeon.templates[key]）并加载成图像；未标定返回 None。"""
-    tc = cfg.get("tasks", {}).get(DUNGEON_NS, {})
-    p = (tc.get("templates") or {}).get(key)
-    return vision.load_template(p) if p else None
 
 
 class DungeonBaseTask(TuoyingFlow, Task):

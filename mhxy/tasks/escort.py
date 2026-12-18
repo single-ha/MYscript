@@ -26,7 +26,6 @@
 import time
 
 from ..core import vision
-from ..core import window as win_mod
 from ..core import rotation
 from ..core import scan
 from ..ui import ui_state

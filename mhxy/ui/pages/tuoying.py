@@ -8,7 +8,7 @@ from .. import theme as T
 from ...core import config as cfg_mod
 from ...core.runner import TaskRunner
 from ...tasks import get_task
-from ..common import Card, bind_wraplength, param_entry
+from ..common import Card, bind_wraplength
 
 
 class TuoyingPage(ctk.CTkFrame):
@@ -229,7 +229,8 @@ class TuoyingPage(ctk.CTkFrame):
                 self.app.after(0, lambda: [self._log_line(m, level if m.startswith("预览完成") else "info")
                                            for m in lines])
             except Exception as e:
-                self.app.after(0, lambda: self._log_line(f"离线预览失败：{e}", "error"))
+                msg = f"离线预览失败：{e}"
+                self.app.after(0, lambda msg=msg: self._log_line(msg, "error"))
 
         import threading
         threading.Thread(target=_work, daemon=True).start()

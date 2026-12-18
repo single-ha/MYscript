@@ -11,9 +11,8 @@ from ..daily_card import DailyRunCard
 from ...core import account_history as ah
 from ...core import config as cfg_mod
 from ...core.config import (LOGIN_FLOW_TPL_KEYS, LOGIN_MAX_ACCOUNTS, LOGIN_REQUIRED_REGION,
-                            LOGIN_CHAR_REGION, SHARED_REGION_KEYS, SHARED_TPL_KEYS)
-from ..common import (Card, OrderThumbs, Tooltip, bind_wraplength, open_calibrate)
-from ..calibrate_dialog import calibrate_template_direct
+                            LOGIN_CHAR_REGION)
+from ..common import Card, OrderThumbs
 
 
 class StartPage(ctk.CTkFrame):
@@ -124,22 +123,13 @@ class StartPage(ctk.CTkFrame):
 
         if not lib:
             badge, color = "账号库空", T.TEXT_DIM
-            text = ("点「账号库」框选账号卡片/头像存进库里（最多 %d 个），"
-                    "再从库里挑最多 %d 个去登录，按挑的先后依次登录。"
-                    % (ah.MAX_SLOTS, LOGIN_MAX_ACCOUNTS))
         elif not queue:
             badge, color = "账号库 %d/%d　未挑" % (len(lib), ah.MAX_SLOTS), T.TEXT_DIM
-            text = ("点「账号库」挑最多 %d 个要登录的号 —— 挑一个进一个，"
-                    "下面缩略图的先后就是登录顺序。" % LOGIN_MAX_ACCOUNTS)
         else:
             miss = sum(1 for s in queue if not ah.char_slot_exists(s))
             badge, color = "已选 %d/%d" % (len(queue), LOGIN_MAX_ACCOUNTS), T.ACCENT
             if miss:
                 badge, color = "已选 %d/%d · 角色卡缺 %d" % (len(queue), LOGIN_MAX_ACCOUNTS, miss), T.WARN
-                text = ("有 %d 个号还没标「角色卡」（登录流程最后一步选角色要用）——"
-                        "点「账号库」给它们各标一张。" % miss)
-            else:
-                text = "按下面缩略图的先后依次登录，每个号各开一次客户端。"
         self.lbl_login_badge.configure(text=badge, text_color=color)
         self._sync_login_btn()
 

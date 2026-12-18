@@ -30,7 +30,6 @@ import time
 import random
 
 from . import vision
-from . import window as win_mod
 from . import scan
 from .config import match_threshold
 from .input import CLICK_DELAY

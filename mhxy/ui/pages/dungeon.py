@@ -12,7 +12,7 @@ from ...core import config as cfg_mod
 from ...core import window as win_mod
 from ...tasks.dungeon_base import DUNGEON_CALIBRATION
 from ..common import (Card, bind_wraplength, open_calibrate,
-                      teaming_ns, teaming_ready, _row_optional, calib_status,
+                      calib_status,
                       required_regions, required_templates, optional_templates)
 
 
@@ -82,59 +82,10 @@ class DungeonConfig(ctk.CTkFrame):
         self._refresh_ready()
         self._kick_count_windows(quiet=True)
 
-    def _required_counts(self):
-        """共享 tasks.dungeon 的标定计数（一次标定所有副本）。
-        返回 (rdone, rtot, ropt, tdone, ttot, topt_done, topt_total)：
-        必标项 (done/total) + 可选项 (done/total)。
-        「刷副本」的标定 spec 是共享 DUNGEON_CALIBRATION（一次标定所有副本），
-        get_task("dungeon") 是仅组队的 DungeonTask、无标定 spec，不能用它。"""
-        tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
-        regions = tc.get("regions", {})
-        templates = tc.get("templates", {})
-        spec = DUNGEON_CALIBRATION
-        rrows = [(t[0], _row_optional(t)) for t in (spec.get("regions") or [])]
-        trows = [(t[0], _row_optional(t)) for t in (spec.get("templates") or [])]
-
-        def cat(raw, rows):
-            done = sum(1 for k, opt in rows if not opt and raw.get(k))
-            opt_done = sum(1 for k, opt in rows if opt and raw.get(k))
-            opt_total = len([1 for k, opt in rows if opt])
-            opt_miss = opt_total - opt_done
-            return done, len([1 for k, opt in rows if not opt]), opt_done, opt_total
-
-        rdone, rtot, ropt, _ = cat(regions, rrows)
-        tdone, ttot, topt_done, topt_total = cat(templates, trows)
-        return rdone, rtot, ropt, tdone, ttot, topt_done, topt_total
-
-    @staticmethod
-    def _calib_line(rdone, rtot, ropt, tdone, ttot, topt_done, topt_total):
-        """Standard format for calibration status line (new format):
-        "necessary_area: x/X, necessary_template: m/M, optional_template: n/N" (items with zero total not shown)"""
-        parts = []
-        if rtot:
-            parts.append(f"必要区域：{rdone}/{rtot}")
-        if ttot:
-            parts.append(f"必要模板：{tdone}/{ttot}")
-        if topt_total:
-            parts.append(f"可选模板：{topt_done}/{topt_total}")
-        return "，".join(parts) if parts else "无标定"
-
     def _refresh_ready(self):
-        # 获取标定计数和所需变量
-        rdone, rtot, ropt, tdone, ttot, topt_done, topt_total = self._required_counts()
-        
-        # 重新获取 regions、templates 等变量（用于 calib_status）
         tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
-        regions = tc.get("regions", {})
-        templates = tc.get("templates", {})
-        spec = DUNGEON_CALIBRATION
         req_regions = required_regions(DUNGEON_CALIBRATION)
         req_templates = required_templates(DUNGEON_CALIBRATION)
-
-        regions_ok = rdone == rtot
-        templates_ok = tdone == ttot
-        team_tc = teaming_ns(self.app.cfg)
-        skip_team = team_tc.get("skip_team", False)
 
         # 任务标定（与单人任务卡片格式一致:"刷副本标定：必要区域：x/X，必要模板：m/M，可选模板：n/N"）
         task_ready, task_text, task_color = calib_status(

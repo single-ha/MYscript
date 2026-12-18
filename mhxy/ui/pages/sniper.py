@@ -9,7 +9,7 @@ from .. import theme as T
 from ...core import config as cfg_mod
 from ...core.runner import TaskRunner
 from ...tasks import get_task
-from ..common import Card, Pill, load_thumb, bind_wraplength, Tooltip
+from ..common import Card, load_thumb, bind_wraplength, Tooltip
 
 
 class SniperPage(ctk.CTkFrame):

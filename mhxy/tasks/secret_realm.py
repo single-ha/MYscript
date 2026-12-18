@@ -41,7 +41,6 @@ import time
 
 from ..core import vision
 from ..core import ocr as ocr_mod
-from ..core import window as win_mod
 from ..core import rotation
 from ..core import scan
 from ..core import input as input_mod

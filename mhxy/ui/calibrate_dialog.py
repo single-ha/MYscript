@@ -718,7 +718,7 @@ class CalibrateDialog(ctk.CTkToplevel):
         saved = self.tc.get("templates", {})
         cell = 0                       # 多张模板会占多格，故用累计格位而非 enumerate 序号
         for item in self.spec.get("templates", []):
-            key, name, desc = item[0], item[1], item[2]
+            key, name = item[0], item[1]
             optional = bool(len(item) > 3 and item[3])
             if key in MULTI_TPL_KEYS:
                 # 多张模板键（如 back_close）：每张一个卡片（可单删）+ 末尾一张「＋ 框选添加」

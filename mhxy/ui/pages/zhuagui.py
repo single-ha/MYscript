@@ -7,8 +7,8 @@ import customtkinter as ctk
 from .. import theme as T
 from ...core import config as cfg_mod
 from ...tasks import get_task
-from ..common import (Card, bind_wraplength, open_calibrate, param_entry, teaming_ns, teaming_ready,
-                      calib_status, required_templates, optional_templates)
+from ..common import (Card, bind_wraplength, open_calibrate, param_entry, calib_status,
+                      required_templates, optional_templates)
 
 
 class ZhuaguiConfig(ctk.CTkFrame):

@@ -8,7 +8,6 @@
 分进程最省心。
 """
 
-import sys
 import time
 
 import cv2

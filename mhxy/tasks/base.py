@@ -26,9 +26,9 @@ from ..core import scan
 from ..core.config import (CAPTURES_DIR, ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY,
                           GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY,
                           HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY,
-                          HP_POTION_TPL_KEY, MP_POTION_TPL_KEY,
+                          HP_POTION_TPL_KEY,
                           HPMP_POTION_TPL_KEYS, JOIN_BUTTON_TPL_KEY, match_threshold)
-from ..core.input import CLICK_DELAY, TEAM_CLICK_DELAY
+from ..core.input import CLICK_DELAY
 
 _REGISTRY = {}
 
@@ -811,7 +811,7 @@ class Task:
         if scene is None:
             return None
         rx, ry = rect[0], rect[1]
-        sw, sh = scene.shape[1], scene.shape[0]
+        sw = scene.shape[1]
         ex_local = int(entry_screen_xy[0] - rx)
         ey_local = int(entry_screen_xy[1] - ry)
         cols, col_w = self._activity_col_geom(ctx, sw, loop)
@@ -1065,24 +1065,3 @@ class Task:
             )
         except Exception as e:
             ctx.log(f"[调试] 诊断异常（忽略）：{e}", level="debug")
-
-    def _wait_still(self, ctx, rect, min_sec=0.3, max_sec=2.0, stable_diff=1.5, poll=0.06):
-        """自适应等画面静止：先等 min_sec，再每隔 poll 截一帧比上一帧，
-        两帧平均像素差 < stable_diff 即认为静止、立即返回该帧；
-        超过 max_sec 仍在变化则返回最后一帧。被停止返回 None。"""
-        self._interruptible_sleep(ctx, min_sec)
-        if ctx.should_stop():
-            return None
-        prev = ctx.window.grab_screen(rect)
-        deadline = time.time() + max(0.0, max_sec - min_sec)
-        while time.time() < deadline:
-            if ctx.should_stop():
-                return None
-            time.sleep(poll)
-            cur = ctx.window.grab_screen(rect)
-            if cur is None:
-                return prev
-            if self._frame_diff(prev, cur) < stable_diff:
-                return cur
-            prev = cur
-        return prev

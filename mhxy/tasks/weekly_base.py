@@ -38,7 +38,7 @@ from ..core import window as win_mod
 from ..core.teaming import (TeamFormation, TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES)
 from ..ui import ui_state
 from ..ui.common import required_templates
-from .base import Task, register   # noqa: F401  (register 供子类用，语义上子类 @register)
+from .base import Task
 
 # 每个号/每轮的模板键（card/confirm/enter/claim_task 在任务自身命名空间标定；
 # battle_flag / clock / join_button（参加按钮）在「任务配置」页全局共享标定，task_config 叠加进本任务 templates）。

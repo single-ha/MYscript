@@ -9,7 +9,6 @@
 import time
 
 from ..core import vision
-from ..core import window as win_mod
 from ..core.config import BUY_BUTTON_TPL_KEY, match_threshold
 from .base import Task, register
 
@@ -51,7 +50,6 @@ class SniperTask(Task):
     def preflight(self, ctx):
         tc = ctx.task_cfg(self.name)
         problems = []
-        regions = tc.get("regions", {})
         # listing 留空=整窗检测，不再强制标定
         if not tc.get("templates", {}).get("refresh_1"):
             problems.append("『「坊」标识』未标定 —— 刷新要靠它与「摊」标识")

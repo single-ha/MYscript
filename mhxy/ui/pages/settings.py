@@ -543,7 +543,7 @@ class SettingsPage(ctk.CTkFrame):
 
     def _import_config(self):
         from tkinter import filedialog, messagebox
-        import json, zipfile
+        import zipfile
         path = filedialog.askopenfilename(title="导入配置", filetypes=[("压缩包", "*.zip")])
         if not path:
             return

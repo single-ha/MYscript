@@ -4,7 +4,6 @@
 顶层只放跨任务共享项（窗口、输入后端、拟人化参数）。这样以后加新任务不会互相干扰。
 """
 
-import os
 import sys
 import json
 import copy
@@ -24,7 +23,6 @@ else:
 
 PROJECT_ROOT = DATA_ROOT          # 兼容别名：vision.py / gui/app.py 仍按此拼相对路径
 CONFIG_PATH = DATA_ROOT / "config.json"
-TEMPLATES_DIR = DATA_ROOT / "templates"
 CAPTURES_DIR = DATA_ROOT / "captures"
 CAPTURES_DEBUG_DIR = DATA_ROOT / "captures_debug"
 RECORDINGS_DIR = DATA_ROOT / "recordings"

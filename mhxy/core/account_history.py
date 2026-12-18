@@ -270,16 +270,3 @@ def clear_selection(cfg):
     ns["accounts"] = []
     _commit(cfg, ns)
     return []
-
-
-def status_text(cfg):
-    """一行就绪摘要（账号库配置卡 / 登录区都用这句，别各写一套）。"""
-    lib = get_library(cfg)
-    sel = get_selection(cfg)
-    if not lib:
-        return "账号库 空（最多可标定 %d 个）" % MAX_SLOTS, False
-    text = "账号库 %d/%d 个　已选 %d/%d 个" % (len(lib), MAX_SLOTS, len(sel), MAX_PICK)
-    if sel:
-        miss = sum(1 for s in sel if not char_slot_exists(s))
-        text += "　角色卡 %d/%d 个" % (len(sel) - miss, len(sel))
-    return text, bool(sel)

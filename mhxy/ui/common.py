@@ -511,72 +511,39 @@ def calib_status(*, regions, templates, task_name,
     region_keys = list(region_keys)
     tpl_keys = list(tpl_keys)
     tpl_opt_keys = [k for k in tpl_opt_keys if k not in tpl_keys]
-    
-    rdone = sum(1 for k in region_keys if regions.get(k))
-    tdone = sum(1 for k in tpl_keys if templates.get(k))
-    tdone_opt = sum(1 for k in tpl_opt_keys if templates.get(k))
-    
-    # 必选区域/模板
+
     req_reg_done = sum(1 for k in region_keys if regions.get(k))
-    req_reg_total = len(region_keys)
     req_tpl_done = sum(1 for k in tpl_keys if templates.get(k))
-    req_tpl_total = len(tpl_keys)
-    
-    # 可选区域/模板
-    opt_reg_done = 0  # 目前无可选区域
-    opt_reg_total = 0
     opt_tpl_done = sum(1 for k in tpl_opt_keys if templates.get(k))
-    opt_tpl_total = len(tpl_opt_keys)
-    
-    # 公共区域/模板提示
+
+    req_all_done = req_reg_done == len(region_keys) and req_tpl_done == len(tpl_keys)
+    opt_all_done = opt_tpl_done == len(tpl_opt_keys)
     shared_msg = shared_region_hint(regions, task_name)
     shared_tpl_msg = shared_template_hint(templates, task_name)
-    
-    # 就绪判定
-    req_all_done = (req_reg_done == req_reg_total) and (req_tpl_done == len(tpl_keys))
-    opt_all_done = (opt_tpl_done == len(tpl_opt_keys))
-    shared_all_ok = not shared_msg and not shared_template_hint(templates, task_name)
-    
-    ready = req_all_done and opt_all_done and shared_all_ok
+    ready = req_all_done and opt_all_done and not shared_msg and not shared_tpl_msg
     if extra_ready is not None:
         ready = ready and bool(extra_ready)
-    
-    # 构建文本
+
     parts = []
-    if req_reg_total > 0:
-        parts.append(f"必要区域：{req_reg_done}/{req_reg_total}")
-    # 可选区域目前为0，不显示
+    if region_keys:
+        parts.append(f"必要区域：{req_reg_done}/{len(region_keys)}")
     if tpl_keys:
-        parts.append(f"必要模板：{sum(1 for k in tpl_keys if templates.get(k))}/{len(tpl_keys)}")
+        parts.append(f"必要模板：{req_tpl_done}/{len(tpl_keys)}")
     if tpl_opt_keys:
-        opt_done = sum(1 for k in tpl_opt_keys if templates.get(k))
-        parts.append(f"可选模板：{sum(1 for k in tpl_opt_keys if templates.get(k))}/{len(tpl_opt_keys)}")
-    
+        parts.append(f"可选模板：{opt_tpl_done}/{len(tpl_opt_keys)}")
     body = "，".join(parts) if parts else "无必标项"
-    
-    # 颜色判定
-    req_all_done = (sum(1 for k in region_keys if regions.get(k)) == len(region_keys)) and \
-                   (sum(1 for k in tpl_keys if templates.get(k)) == len(tpl_keys))
-    opt_all_done = sum(1 for k in tpl_opt_keys if templates.get(k)) == len(tpl_opt_keys)
-    shared_all_ok = not shared_region_hint(regions, task_name) and not shared_template_hint(templates, task_name)
-    
-    if not (sum(1 for k in region_keys if regions.get(k)) == len(region_keys) and \
-            sum(1 for k in tpl_keys if templates.get(k)) == len(tpl_keys)):
+
+    if not req_all_done:
         color = T.DANGER  # 红：有必要项未标
-    elif not (sum(1 for k in tpl_opt_keys if templates.get(k)) == len(tpl_opt_keys)):
+    elif not opt_all_done:
         color = T.WARN  # 黄：必要全标但可选未全标
     else:
         color = T.SUCCESS  # 绿：全标
-    
-    body = "，".join(parts) if parts else "无必标项"
+
     text = f"{label}：" + body
     if extra:
         text += extra
-    if shared_region_hint(regions, task_name):
-        text += shared_region_hint(regions, task_name)
-    if shared_template_hint(templates, task_name):
-        text += shared_template_hint(templates, task_name)
-    
+    text += shared_msg + shared_tpl_msg
     return ready, text, color
 
 
@@ -614,28 +581,6 @@ def _row_optional(t):
 def teaming_ns(cfg):
     """取 tasks.teaming 命名空间 dict（不存在则给空 dict，别改动主 cfg 结构）。"""
     return (cfg.get("tasks", {}).get("teaming", None) or {})
-
-
-def teaming_ready(team_tc):
-    """组队标定是否齐全（区域内+模板均满足）。team_tc 是 tasks.teaming 的 dict。"""
-    from ..core.teaming import TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES
-    treg = team_tc.get("regions", {})
-    ttpl = team_tc.get("templates", {})
-    rdone = sum(1 for k in TEAM_REQUIRED_REGIONS if treg.get(k))
-    tdone = sum(1 for k in TEAM_REQUIRED_TEMPLATES if ttpl.get(k))
-    return (rdone == len(TEAM_REQUIRED_REGIONS) and tdone == len(TEAM_REQUIRED_TEMPLATES))
-
-
-def teaming_summary(team_tc):
-    """组队标定摘要文本：'区域 x/y，模板 a/b'。未标齐全返回带未完提示的字符串。"""
-    from ..core.teaming import TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES
-    treg = team_tc.get("regions", {})
-    ttpl = team_tc.get("templates", {})
-    rdone = sum(1 for k in TEAM_REQUIRED_REGIONS if treg.get(k))
-    tdone = sum(1 for k in TEAM_REQUIRED_TEMPLATES if ttpl.get(k))
-    if rdone == len(TEAM_REQUIRED_REGIONS) and tdone == len(TEAM_REQUIRED_TEMPLATES):
-        return f"组队标定：齐全 ✓"
-    return f"组队标定：区域 {rdone}/{len(TEAM_REQUIRED_REGIONS)}，模板 {tdone}/{len(TEAM_REQUIRED_TEMPLATES)}"
 
 
 class TeamSettingsCard(ctk.CTkFrame):

@@ -24,7 +24,6 @@
 import time
 
 from ..core import vision
-from ..core import window as win_mod
 from ..core import scan
 from .base import Task, register
 

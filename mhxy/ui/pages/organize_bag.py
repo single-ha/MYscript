@@ -2,8 +2,6 @@
 """整理背包页：跨任务共享能力的独立入口（随工具页启用后迁到这里）。
 独立页面类，由 App 统一导入（App.PAGE_CLASSES）。"""
 
-import threading
-
 import customtkinter as ctk
 
 from .. import theme as T

@@ -46,14 +46,6 @@ _match_memo = {}              # key: (id(template_bgr), threshold, kind) -> (tem
 _match_cache_lock = threading.Lock()
 
 
-def clear_match_cache():
-    """丢弃最近一帧的匹配结果缓存（模板重载/标定、或怀疑缓存异常时可调用）。"""
-    global _match_memo_scene, _match_memo
-    with _match_cache_lock:
-        _match_memo_scene = None
-        _match_memo = {}
-
-
 def _match_cache_get(scene_bgr, template_bgr, threshold, kind="match"):
     with _match_cache_lock:
         if scene_bgr is not _match_memo_scene:
