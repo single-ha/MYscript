@@ -400,7 +400,7 @@ class Task:
         if point is None:
             self._popup_episode = {}
             return
-        ep = self._popup_episode or {}
+        ep = getattr(self, "_popup_episode", None) or {}
         if not ep:
             ep = {"clicks": 0, "esc": 0}
             self._popup_episode = ep
