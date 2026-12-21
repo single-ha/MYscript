@@ -302,6 +302,20 @@ class GameWindow:
                 return True
         return False
 
+    def is_occluded(self, rect=None):
+        """只读判定：本窗口在 rect（默认整窗）区域是否被其它顶层窗口遮挡（不抢焦点）。
+
+        供全窗口只读扫描/抓图前判断：被遮挡就不去 activate 抢焦点（多开窗口来回切换的根源）。
+        rect 取不到/窗口失效一律按「被遮挡」返回 True（保守，调用方通常跳过该窗口）。"""
+        if rect is None:
+            try:
+                rect = self.rect()
+            except Exception:
+                rect = None
+        if rect is None:
+            return True
+        return self._occluded(rect)
+
     def grab_screen(self, rect, activate=None):
         """任务识别抓图的统一入口：先确保读到的画面是本窗口的，返回 BGR 图；抓不到/被停用返回 None。
 
@@ -628,12 +642,22 @@ def normalize_windows_to_base(ctx, move_windows=False):
     for i, w in enumerate(wins):
         if ctx.should_stop():
             break
-        w.activate()
+        # 先不切前台直接调尺寸：后台窗口通常也能改；只有失败（个别客户端后台不响应）才
+        # activate 后重试一次，避免启动时把 5 个窗口无条件轮流切前台。
+        pos = arrange_slot(i, bw, bh, work=wa, margin=margin) if move_windows else None
         if move_windows:
-            x, y = arrange_slot(i, bw, bh, work=wa, margin=margin)
-            success = w.resize_to(bw, bh, move_to=(x, y))
+            success = w.resize_to(bw, bh, move_to=pos)
         else:
             success = w.resize_to(bw, bh)
+        if not success:
+            try:
+                w.activate()
+            except Exception:
+                pass
+            if move_windows:
+                success = w.resize_to(bw, bh, move_to=pos)
+            else:
+                success = w.resize_to(bw, bh)
         r = w.rect()
         actual.append([r[2], r[3]] if r else None)
         if success:

@@ -778,9 +778,8 @@ class DungeonBaseTask(TuoyingFlow, Task):
             ctx.log("打不开活动界面（open_activity 未配置），中止。", level="error")
             return False
         ctx.log("已打开活动，翻找副本卡片…")
-        # 先确认「活动」界面真的弹好了再翻卡片（标了 activity_ui_flag 生效；未标/超时退回原固定等待）。
-        if not self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0)):
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+        # 先确认「活动」界面真的弹好了再翻卡片（_wait_activity_ui 内部按标定/未标定等待并打日志）。
+        self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
         # 点击「日常活动」标签页（未标定/匹配失败静默跳过）
         self._click_daily_activity_tab(ctx, threshold)
         list_region = regions.get("activity_list")

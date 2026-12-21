@@ -5,6 +5,8 @@
 标定走 CalibrateDialog（价格列区域 + 坊/摊刷新标识 + 确认按钮；读价用 OCR，无需框数字）。
 """
 
+import copy
+
 from datetime import datetime, timedelta
 
 import customtkinter as ctk
@@ -14,6 +16,7 @@ from ...core import config as cfg_mod
 from ...core.runner import TaskRunner
 from ...tasks import get_task
 from ..common import Card, bind_wraplength, Tooltip
+from ..inline_windows import InlineWindowSelector
 
 
 class SnipeNonpremiumPage(ctk.CTkFrame):
@@ -77,9 +80,16 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
                       border_width=1, border_color=T.BORDER,
                       command=self.refresh).pack(side="left")
 
+        # 抢非珍品专用窗口选择（仅存页面内存，每次运行前勾选；不写配置文件）
+        winrow = ctk.CTkFrame(card, fg_color="transparent")
+        winrow.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
+        self.win_selector = InlineWindowSelector(winrow, self.app, self.fonts,
+                                                 on_change=self._on_windows_changed)
+        self.win_selector.pack(side="left")
+
         # 延迟执行（与抢关注同款）
         sch = ctk.CTkFrame(card, fg_color="transparent")
-        sch.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 14))
+        sch.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 14))
         sched_lbl = ctk.CTkLabel(sch, text="延迟执行", font=self.fonts["body"], text_color=T.TEXT)
         sched_lbl.pack(side="left")
         self.var_delay_on = ctk.BooleanVar(value=False)
@@ -135,8 +145,8 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
         ctk.CTkLabel(tip, text="使用步骤", font=self.fonts["h2"], text_color=T.TEXT).grid(
             row=0, column=0, sticky="w", padx=16, pady=(14, 6))
         tips = (
-            "1. 在侧栏「选择窗口」里选好号，并指定【队长】单选：本任务只在队长号执行（不是号1），"
-            "不会多开轮转。\n"
+            "1. 在上方「选择窗口：」处勾选本任务要操作的号（可多选；仅本次界面勾选，不写入配置文件，"
+            "每次运行前勾一下即可）。未勾选无法启动；多选时逐号轮流刷新。\n"
             "2. 游戏里打开要抢物品的【商品在售列表页】（本任务不自动进商城、不切页）。\n"
             "3. 点「标定 / 价格列」：框好价格数字所在的一整列，顺手标好「坊/摊」刷新标识与（可选的）"
             "确认购买按钮。读价已改用 OCR，无需再逐个框选数字 0~9。\n"
@@ -173,6 +183,29 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
             self.var_delay_on.set(bool(dh) or bool(dm))
             self.var_delay_hours.set(str(dh))
             self.var_delay_minutes.set(str(dm))
+        self.win_selector.refresh(force=True)
+
+    def _on_windows_changed(self, idxs):
+        if not idxs:
+            self._log_line("抢非珍品窗口选择已清空（运行前请勾选要操作的号）。", "warn")
+            return
+        txt = "、".join(f"号{i + 1}" for i in idxs)
+        self._log_line(f"抢非珍品窗口已选择：{txt}", "info")
+
+    def _require_selection(self):
+        if self.win_selector.has_selection():
+            return True
+        self._log_line("未选择窗口：请先在「选择窗口：」处勾选要操作的号，再点开始。", "error")
+        return False
+
+    def _targets_snapshot(self):
+        """把页面当前勾选快照成 targets 结构（只注入本次运行配置，不写配置文件）。"""
+        idxs = sorted(self.win_selector.selected_indices())
+        return {
+            "multi": len(idxs) > 1,
+            "single_index": idxs[0] if len(idxs) == 1 else None,
+            "multi_indices": idxs,
+        }
 
     def _save_params(self):
         """把页面上的限价/个数/演练/延迟写回 tasks.snipe_nonpremium.loop 并落盘。"""
@@ -224,6 +257,8 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
                                    hover_color=T.ACCENT_HOVER, state="normal")
             self._log_line("已取消延迟等待，本次不执行。", "warn")
             return
+        if not self._require_selection():
+            return
         self._save_params()
         cfg = self.app.cfg
         loopc = (cfg_mod.task_config(cfg, self.TASK_NAME).get("loop", {}) or {})
@@ -242,8 +277,16 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
         # 可能阻塞，放后台线程做，结论经 ui_call 回主线程，避免冻住整窗（延迟到点卡死的根因）。
         if getattr(self, "_starting", False):
             return
+        if not self._require_selection():
+            self._on_runner_finished()
+            return
+        # 选择只注入本次运行配置的副本，不改全局 targets、不写配置文件。
+        run_cfg = copy.deepcopy(self.app.cfg)
+        tc = cfg_mod.task_config(run_cfg, self.TASK_NAME)
+        tc["targets"] = self._targets_snapshot()
+        cfg_mod.set_task_config(run_cfg, self.TASK_NAME, tc)
         task_cls = get_task(self.TASK_NAME)
-        self.runner = TaskRunner(task_cls(), self.app.cfg)
+        self.runner = TaskRunner(task_cls(), run_cfg)
         self._starting = True
         self.btn_run.configure(text="启动中…", state="disabled")
 
@@ -312,6 +355,8 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
     # 日志与状态（由 App 定时器驱动）
     # ------------------------------------------------------------------
     def pump(self):
+        if self.winfo_ismapped():
+            self.win_selector.refresh()
         if self.runner:
             for level, msg, _src in self.runner.drain_logs():
                 self._log_line(msg, level)

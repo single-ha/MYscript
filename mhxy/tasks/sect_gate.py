@@ -41,8 +41,7 @@ class SectGateTask(WeeklyBaseTask):
             self._abort_capture(ctx, regions)
             return False
         ctx.log("已打开活动，翻找活动卡片…")
-        if not self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0)):
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+        self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
 
         list_region = regions.get("activity_list")
         rec = {"_join_warned": False, "_nudges": 0, "_low_warned": False}

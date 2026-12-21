@@ -158,7 +158,7 @@ def run_rotation(c):
                     continue
                 if wctx.should_stop():
                     break
-            c.between_steps(rec)          # 切前台后、推进前：通用穿插钩子（自动整理背包现在不挂这里，见 daily）
+            c.between_steps(rec)          # 切前台后、推进前：通用穿插钩子（整理背包/自动整理不挂这里，见 daily）
             if c.should_stop():
                 break
             _drive_until_yield(c, rec)

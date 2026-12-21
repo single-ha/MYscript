@@ -153,7 +153,9 @@ class TaskContext:
         _orig_right = m.right_click
 
         def _wrapped_click(x, y, *args, **kwargs):
-            self.debug_click_snapshot("left", x, y)
+            # 调用方自行存过诊断图时置 _click_dbg_skip，避免同一次点击存两张。
+            if not getattr(self, "_click_dbg_skip", False):
+                self.debug_click_snapshot("left", x, y)
             return _orig_click(x, y, *args, **kwargs)
 
         def _wrapped_double(x, y, *args, **kwargs):
@@ -170,11 +172,16 @@ class TaskContext:
         m._dbg_click_wrapped = True
 
     # ---- 基础特性：按 targets 配置选出要操作的窗口列表 ----
-    def select_windows(self):
-        """单开→[选中的那个窗口]；多开→[选中的多个窗口]；找不到返回 []。"""
+    def select_windows(self, targets=None):
+        """单开→[选中的那个窗口]；多开→[选中的多个窗口]；找不到返回 []。
+
+        targets 不传=用全局 cfg["targets"]；传入自定义 targets 块（如抢关注专用
+        tasks.sniper.targets）时按那份选择解析，不改动全局选择。"""
+        if targets is None:
+            targets = self.cfg.get("targets", {})
         return win_mod.resolve_targets(self.cfg.get("window_title", "梦幻西游"),
                                        self.cfg.get("window_offset", [0, 0]),
-                                       self.cfg.get("targets", {}))
+                                       targets)
 
     # ---- 基础特性：取「大检测区」的屏幕矩形（整窗检测核心）----
     def detection_rect(self, region):
@@ -204,17 +211,18 @@ class TaskContext:
     def task_cfg(self, task_name):
         return cfg_mod.task_config(self.cfg, task_name)
 
-    # ---- 自动整理背包 ----
-    # · 旧结构链：日常任务交接点由 daily._organize_between 调用（受 auto_organize 开关 + 节流门控）；
-    # · 新结构链：链中显式「自动整理背包」步骤由 daily._run_organize_step 调用（force=True，
-    #   无视开关、不走节流——用户把该步排到哪就在哪整理一次；但仍需标定满图标、背包没满则跳过）。
+    # ---- 整理背包 / 自动整理背包 ----
+    # · 旧结构链交接点「自动整理背包」：daily._organize_between 调用 maybe_auto_organize()
+    #   （受 auto_organize 开关 + 节流门控，检测到背包满图标才整理）；
+    # · 新结构链显式「整理背包」步骤：daily._run_organize_step 调用 maybe_auto_organize(force=True)
+    #   （不检测背包满、不看不节流，走到该步就直接整理）。
     def maybe_auto_organize(self, force=False):
-        """检测一次「背包满图标」，命中就在【当前前台号】上整理背包一遍。
+        """整理背包。两种模式：
 
-        force=False（旧交接点自动整理，user 2026-10-08 拍板）：要开 tasks.organize_bag.auto_organize，
-        且按节流间隔触发；只在「各任务之间」调用，单个任务执行过程中绝不触发。
-        force=True（新流程显式步骤，user 2026-11-01 拍板）：无视开关与节流，走到该步即检测整理；
-        但未标定满图标 / 窗口丢失 / 抓屏失败 / 背包没满 → 仍然静默返回（没东西可整理）。"""
+        - force=False：旧版「自动整理背包」（任务交接处触发）——要开 tasks.organize_bag.auto_organize，
+          按节流间隔触发；先检测「背包满图标」(bag_full_icon)，命中（背包已满）才整理，没满只打调试日志跳过。
+        - force=True：日常流程里的「整理背包」步骤——无视开关与节流，也不检测背包是否已满，直接整理。
+        窗口未定位时跳过；未标定可整理物品等由 InventoryOrganizer 内部提示并跳过。"""
         ob = self.task_cfg("organize_bag")
         if not force and not ob.get("auto_organize"):
             self.log("自动整理·跳过：开关未开", level="debug")
@@ -227,38 +235,29 @@ class TaskContext:
                 self.log(f"自动整理·节流：距上次 {now - self._last_bag_check:.0f}s < {interval}s", level="debug")
                 return
             self._last_bag_check = now
-        tpl_path = (ob.get("templates", {}) or {}).get("bag_full_icon")
-        tpl = vision.load_template(tpl_path) if tpl_path else None
-        if tpl is None:
-            self.log("自动整理·跳过：未标定「背包满图标」模板", level="debug")
-            return                       # 没标定「背包满图标」→ 无从判断，静默跳过
         rect = self.window.rect()
         if rect is None:
             self.log("自动整理·跳过：窗口未定位", level="debug")
             return
-        scene = self.window.grab_screen(rect)
-        if scene is None:
-            self.log("自动整理·跳过：抓屏失败", level="debug")
-            return
-        threshold = cfg_mod.match_threshold(self.cfg)   # 全局唯一识别阈值
-        if vision.match(scene, tpl, threshold) is None:
-            score, pos = vision.best_score(scene, tpl)
-            self.log(f"自动整理·未满（best={score:.3f}，阈值={threshold}，位置={pos}）", level="debug")
-            if self.cfg.get("debug_log"):   # 调错用：把交接瞬间全窗图存下来（开「调试日志」才写）
-                try:
-                    self.debug_snapshot(
-                        "auto_organize",
-                        scene=scene,
-                        rect=rect,
-                        note="auto_organize debug (bag-full best-score)",
-                        hits=[(int(pos[0]), int(pos[1]), score)] if pos else [],
-                        tpl_wh=(tpl.shape[1], tpl.shape[0]) if pos else None,
-                        filename="auto_organize_dbg.png",
-                    )
-                except Exception:
-                    pass
-            return                       # 背包没满
-        self.log("检测到背包已满 → 自动整理背包。", level="hit")
+        if force:
+            self.log("整理背包：不检测背包满，直接整理。", level="hit")
+        else:
+            tpl_path = (ob.get("templates", {}) or {}).get("bag_full_icon")
+            tpl = vision.load_template(tpl_path) if tpl_path else None
+            if tpl is None:
+                self.log("自动整理·跳过：未标定「背包满图标」模板", level="debug")
+                return
+            scene = self.window.grab_screen(rect)
+            if scene is None:
+                self.log("自动整理·跳过：抓屏失败", level="debug")
+                return
+            threshold = cfg_mod.match_threshold(self.cfg)   # 全局唯一识别阈值
+            if vision.match(scene, tpl, threshold) is None:
+                score, pos = vision.best_score(scene, tpl)
+                self.log(f"自动整理·未满（best={score:.3f}，阈值={threshold}，位置={pos}），跳过整理。",
+                         level="debug")
+                return
+            self.log("检测到背包已满 → 自动整理背包。", level="hit")
         try:
             self.window.activate()       # 整理要点击，先确保在前台（单开 rotation 不会 activate）
         except Exception:

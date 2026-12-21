@@ -374,9 +374,8 @@ class WeeklyBaseTask(Task):
             self._abort_capture(ctx, regions)
             return False
         ctx.log("已打开活动，翻找活动卡片…")
-        # 先确认「活动」界面真的弹好了再翻卡片（标了 activity_ui_flag 生效；未标/超时退回原固定等待）。
-        if not self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0)):
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+        # 先确认「活动」界面真的弹好了再翻卡片（_wait_activity_ui 内部按标定/未标定等待并打日志）。
+        self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
 
         list_region = regions.get("activity_list")
         rec = {"_join_warned": False, "_nudges": 0, "_low_warned": False}

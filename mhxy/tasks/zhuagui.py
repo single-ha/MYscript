@@ -16,9 +16,11 @@
 点「确定」开始下一轮 / 点「取消」收尾。极端情况下未标该标识（旧配置/绕过 preflight）则退回以公共
 「确定」按钮 gg_next 出现判本轮结束，但会排除「补充双倍点」弹窗的确定按钮。
 
-脱战后补充（user 2026-12-03）：每场战斗结束（battle_flag 消失）后轮询【所有号】的窗口一次：
+脱战后补充（user 2026-12-03；红/蓝显式检查统一走 base）：
+  每场战斗结束（battle_flag 消失）后轮询【所有号】的窗口一次：
   · 「补充双倍点」弹窗（抓鬼页私有标定 double_point_popup）→ 点公共「确定」(gg_next)；
-  · 「补充红/蓝」弹窗 → 走 base._handle_hpmp_purchase 的补充流程（确定→购买→关商城→开背包双击药水→关背包）。
+  · 「补充红/蓝」→ 复用 base._poll_hpmp_all_windows 的全窗口显式检查（内部走 _handle_hpmp_purchase：
+    确定→购买→关商城→开背包双击药水→关背包），不再在抓鬼里另写一套轮询。
 
 一轮领一次任务可能【连打 n 场战斗，全部打完才弹一次「是否继续」】。故一轮内的推进靠两层超时：
   · loop.battle_timeout_sec（默认 10s）= **每场战斗之间**的等待：点完小闹钟(首轮)或上一场打完(后续)
@@ -46,8 +48,7 @@ import time
 from ..core import scan
 from ..core import vision
 from ..core import window as win_mod
-from ..core.config import (CAPTURES_DIR,
-                           GG_NEXT_TPL_KEY, HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY)
+from ..core.config import CAPTURES_DIR, GG_NEXT_TPL_KEY
 from ..core.teaming import (TeamFormation, TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES)
 from ..ui import ui_state
 from .base import Task, register
@@ -514,14 +515,14 @@ class ZhuaguiTask(Task):
         self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
         return True
 
-    # ---- 脱战后轮询【所有号】的窗口：补充双倍点 / 补充红蓝 ----
+    # ---- 脱战后轮询【所有号】的窗口：补充双倍点 → 通用全窗口红/蓝显式检查 ----
     def _poll_supplements_all(self, ctx, wctxs, loop, threshold):
-        """逐号检查补充弹窗：命中「补充双倍点」就点「确定」；命中「补充红/蓝」就走
-        base._handle_hpmp_purchase（确定→购买→关商城→开背包双击药水→关背包）。
-        刻意先只读识别、命中才切前台，避免每个号都白抢焦点；结束把队长切回前台。"""
+        """逐号检查脱战后弹窗：
+          ① 「补充双倍点」（抓鬼页私有标定）→ 切前台点公共「确定」(gg_next)；
+          ② 「补充红/蓝」→ 交给 base._poll_hpmp_all_windows（全任务共用显式检查，复用
+             _handle_hpmp_purchase），传 force=True 保证每个号都单独判一次，restore_focus=False
+             由本方法末尾统一把队长切回前台。"""
         dp_tpl = self.flags.get("double_point_popup")
-        popup_tpl = self._shared_template(ctx, HPMP_POPUP_TPL_KEY)
-        shop_tpl = self._shared_template(ctx, HPMP_SHOP_FLAG_TPL_KEY)
         confirm_tpl = self.flags.get(GG_NEXT_TPL_KEY)
         found_any = False
         for wctx in wctxs:
@@ -535,7 +536,7 @@ class ZhuaguiTask(Task):
             if scene is None:
                 continue
 
-            # ① 补充双倍点：点一下共享「确定」
+            # ① 补充双倍点：认出专属标识 → 切前台点共享「确定」(gg_next)
             dp_hit = self._match_tpl(scene, rect, dp_tpl, threshold) if dp_tpl is not None else None
             if dp_hit is not None and confirm_tpl is not None and self._activate_for_click(wctx):
                 confirm = self._match_tpl(win.grab_screen(rect), rect, confirm_tpl, threshold)
@@ -545,45 +546,15 @@ class ZhuaguiTask(Task):
                     wctx.log(f"认出「补充双倍点」弹窗（{dp_hit[2]:.3f}）→ 点「确定」。", level="hit")
                     found_any = True
                     self._hpmp_sleep(ctx, self._jitter(0.4, ctx))
-                    scene = win.grab_screen(rect)
-                    if scene is None:
-                        continue
-            if ctx.should_stop():
-                break
 
-            # ② 补充红/蓝：先读画面认标识，命中才切前台走完整补充流程
-            hpmp_hit = (self._match_tpl(scene, rect, popup_tpl, threshold)
-                        if popup_tpl is not None else None)
-            if hpmp_hit is None and shop_tpl is not None:
-                hpmp_hit = self._match_tpl(scene, rect, shop_tpl, threshold)
-            if hpmp_hit is not None and self._activate_for_click(wctx):
-                # 显式轮询不受 hpmp_guard 节流限制：每个号都要单独判一次
-                self._hpmp_last_scan = 0.0
-                self._hpmp_last_action = 0.0
-                if self._handle_hpmp_purchase(wctx):
-                    found_any = True
+        # ② 补充红/蓝：通用显式全窗口检查（命中才切前台处理；结束后本方法统一切回队长）
+        handled = self._poll_hpmp_all_windows(
+            ctx, wctxs=wctxs, reason="抓鬼脱战后", force=True, restore_focus=False)
+        if handled:
+            found_any = True
         if found_any:
             ctx.log("脱战后补充弹窗检查完成。", level="hit")
         self._captain_to_front(ctx)
-
-    def _activate_for_click(self, wctx, tries=2):
-        """把指定号窗口切到前台并校验（点击前用）；失败返回 False。"""
-        win = getattr(wctx, "window", None)
-        if win is None:
-            return False
-        for _ in range(max(1, tries)):
-            try:
-                if win.is_foreground():
-                    return True
-                if win.activate() and win.is_foreground():
-                    return True
-            except Exception:
-                pass
-            self._hpmp_sleep(wctx, self._jitter(0.2, wctx))
-        try:
-            return bool(win.is_foreground())
-        except Exception:
-            return False
 
     def _match_tpl(self, cur, scene_rect, tpl, threshold):
         if cur is None or tpl is None or scene_rect is None:
@@ -605,9 +576,8 @@ class ZhuaguiTask(Task):
             ctx.log("打不开活动界面（open_activity 未配置），中止。", level="error")
             return False
         ctx.log("已打开活动，翻找抓鬼卡片…")
-        # 先确认「活动」界面真的弹好了再翻卡片（标了 activity_ui_flag 生效；未标/超时退回原固定等待）。
-        if not self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0)):
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+        # 先确认「活动」界面真的弹好了再翻卡片（_wait_activity_ui 内部按标定/未标定等待并打日志）。
+        self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
         # 切到「日常活动」标签页再找卡片：各号各自记住上次停在哪个活动页签，队长号（尤其 5 开时的号5）
         # 可能停在非日常页签——那样面板虽开着、列表里却没有抓鬼卡，翻遍也找不到（与 dungeon_base 同范式；
         # daily_activity_tab 未标定/匹配失败时静默跳过，不影响旧行为）。

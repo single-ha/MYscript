@@ -317,9 +317,8 @@ class SecretRealmTask(Task):
             rec["done"] = True
             return
         ctx.log("已打开活动，翻找秘境降妖卡片…")
-        # 先确认「活动」界面真的弹好了再翻卡片（标了 activity_ui_flag 生效；未标/超时退回原固定等待）。
-        if not self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0)):
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+        # 先确认「活动」界面真的弹好了再翻卡片（_wait_activity_ui 内部按标定/未标定等待并打日志）。
+        self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
         # 切到「日常活动」标签再找卡：各号各自记住上次页签，停在别的标签时面板开着却没有秘境卡
         # （daily_activity_tab 未标定/匹配失败静默跳过，与抓鬼/副本一致）。
         self._click_daily_activity_tab(ctx, threshold)
@@ -453,53 +452,86 @@ class SecretRealmTask(Task):
         x, y = center
         scene_rect = self._scene_rect(ctx, regions)
         cur = ctx.window.grab_screen(scene_rect)
+        hits, tpl_wh = self._nav_region_marks(scene_rect, nav_rect)
         self._diag_nav(ctx, cur, scene_rect, loop, "区域中心", (x, y), nav_rect)  # [调试] 仅开关开时走
-        self._diag_click(ctx, cur, scene_rect, loop, "任务栏区域", (x, y))
-        self._click_at_verified(ctx, x, y, "任务栏区域")
+        self._click_at_verified(ctx, x, y, "任务栏区域", loop=loop, scene=cur,
+                                scene_rect=scene_rect, hits=hits, tpl_wh=tpl_wh,
+                                note="S_NAV_region_center")
         ctx.log(f"点任务栏区域中心寻路到NPC（区域={tuple(nav_rect) if nav_rect else None}, 点=({x},{y})）。",
                 level="hit")
         gap = loop.get("nav_double_gap_sec", 0.3)
         if gap > 0:
             self._interruptible_sleep(ctx, self._jitter(gap, ctx))
-            self._diag_click(ctx, cur, scene_rect, loop, "任务栏区域(补点)", (x, y))
-            self._click_at_verified(ctx, x, y, "任务栏区域(补点)")
+            if self._debug_on(ctx):
+                cur = ctx.window.grab_screen(scene_rect)   # 补点前重抓，保证第二张图是当下画面
+            self._click_at_verified(ctx, x, y, "任务栏区域(补点)", loop=loop, scene=cur,
+                                    scene_rect=scene_rect, hits=hits, tpl_wh=tpl_wh,
+                                    note="S_NAV_region_reclick")
             ctx.log(f"补点「任务栏区域」（防首击被吞，间隔 {gap:.1f}s）。", level="hit")
         self._diag_nav_postclick(ctx, loop, regions, threshold)   # [调试] 仅调试开关开时走
         self._enter_battle(rec)
 
     # ---- [调试] 秘境寻路（S_NAV）诊断：仅 config.debug_log 打开时走；关时零开销 ----
-    def _click_at_verified(self, ctx, x, y, label):
-        """点一次 (x,y)；调试开关开时记录点击前后光标位置，确认 SendInput 是否真的移动了鼠标
-        （排除「日志已打但鼠标没动」）。关时行为与 ctx.mouse.click 完全一致、零额外开销。"""
+    def _click_at_verified(self, ctx, x, y, label, loop=None, scene=None, scene_rect=None,
+                           hits=None, tpl_wh=None, note=None):
+        """点一次 (x,y)；调试开关开时记录点击前后光标位置，并只存一张点击诊断截图。
+        关时行为与 ctx.mouse.click 完全一致、零额外开销。"""
         self.pause_before_click(ctx)   # 识别命中后停 0.5~1.5s 再点（下面两个分支共用这一次）
         if not self._debug_on(ctx):
             ctx.mouse.click(x, y)
             return
+        # 每次点击只留 1 张：这里统一存图，鼠标 click 钩子本次跳过，避免同一次点击存两张。
+        if self._nav_shot_ready(ctx, loop):
+            ctx.debug_click_snapshot(
+                "left", x, y, scene=scene, rect=scene_rect,
+                note=note or f"nav_region_click:{label}",
+                hits=hits, tpl_wh=tpl_wh,
+            )
+            self._nav_dbg_n = getattr(self, "_nav_dbg_n", 0) + 1
+        ctx._click_dbg_skip = True
         try:
-            before = input_mod.get_cursor()
-        except Exception:
-            before = None
-        ctx.mouse.click(x, y)
-        try:
-            after = input_mod.get_cursor()
-        except Exception:
-            after = None
+            try:
+                before = input_mod.get_cursor()
+            except Exception:
+                before = None
+            ctx.mouse.click(x, y)
+            try:
+                after = input_mod.get_cursor()
+            except Exception:
+                after = None
+        finally:
+            ctx._click_dbg_skip = False
         moved = (before is not None and after is not None and before != after)
         ctx.log(f"[调试] 点击「{label}」目标=({int(x)},{int(y)}) 光标 {before}→{after} "
                 f"{'✓已移动' if moved else '✗未移动（SendInput 被拦/坐标无效/被前台占用）'}", level="debug")
 
     def _nav_debug_ready(self, ctx, loop):
-        """S_NAV 诊断是否该走：DEBUG 开关开、且未超本次运行存图上限。"""
+        """S_NAV 诊断日志是否该走：DEBUG 开关开（日志按 cooldown 节流，不占截图额度）。"""
+        return self._debug_on(ctx)
+
+    def _nav_shot_ready(self, ctx, loop):
+        """S_NAV 点击截图是否还能存：DEBUG 开、且未超本次运行上限。"""
         if not self._debug_on(ctx):
             return False
-        if getattr(self, "_nav_dbg_n", 0) >= int(loop.get("nav_debug_max_shots", 8)):
-            return False
-        return True
+        if loop is None:
+            return True
+        return getattr(self, "_nav_dbg_n", 0) < int(loop.get("nav_debug_max_shots", 8))
+
+    def _nav_region_marks(self, scene_rect, nav_rect):
+        """区域中心点击没有模板分数：返回 (标注框中心, (区域宽,区域高)) 供调试图画框。"""
+        if nav_rect is None or scene_rect is None or len(nav_rect) < 4:
+            return None, None
+        rw, rh = int(nav_rect[2]), int(nav_rect[3])
+        if rw <= 0 or rh <= 0:
+            return None, None
+        marks = [(int(nav_rect[0] - scene_rect[0] + rw // 2),
+                  int(nav_rect[1] - scene_rect[1] + rh // 2), 1.0)]
+        return marks, (rw, rh)
 
     def _diag_nav(self, ctx, scene, scene_rect, loop, tag, point, nav_rect=None):
-        """[调试] 记录 S_NAV 一步的点击目标/窗口/光标状态并存一张标注截图，定位
-        「点了任务栏区域中心却不寻路」。只在调试开关开时执行（节流 + 每次运行限量存图）。
-        节流键 nav_debug_cooldown_sec(默认5s)、限量 nav_debug_max_shots(默认8张/次运行)。"""
+        """[调试] 记录 S_NAV 一步的点击目标/窗口/光标状态（只打日志，不存图：
+        截图由 _click_at_verified 在真正点击时统一存一张）。
+        节流键 nav_debug_cooldown_sec(默认5s)。"""
         if not self._nav_debug_ready(ctx, loop):
             return
         now = time.time()
@@ -525,24 +557,6 @@ class SecretRealmTask(Task):
                 f"scene_rect={tuple(scene_rect) if scene_rect else None} "
                 f"点击目标(屏幕)={tuple(int(v) for v in point) if point else None} 局部={local} "
                 f"nav_region(屏幕)={nav_txt}", level="debug")
-            if scene is None or point is None:
-                return
-            # 区域中心点击没有模板分数：用区域宽高在调试图上画一个框，只标点击十字和区域。
-            marks = []
-            tpl_wh = None
-            if nav_rect is not None and scene_rect is not None and len(nav_rect) >= 4:
-                rw, rh = int(nav_rect[2]), int(nav_rect[3])
-                if rw > 0 and rh > 0:
-                    marks = [(int(nav_rect[0] - scene_rect[0] + rw // 2),
-                              int(nav_rect[1] - scene_rect[1] + rh // 2), 1.0)]
-                    tpl_wh = (rw, rh)
-            if getattr(self, "_nav_dbg_n", 0) < int(loop.get("nav_debug_max_shots", 8)):
-                ctx.debug_click_snapshot(
-                    "left", point[0], point[1],
-                    scene=scene, rect=scene_rect, note="S_NAV_region_center",
-                    hits=marks, tpl_wh=tpl_wh,
-                )
-                self._nav_dbg_n = getattr(self, "_nav_dbg_n", 0) + 1
         except Exception as e:
             ctx.log(f"[调试] S_NAV 诊断异常（忽略）：{e}", level="debug")
 
@@ -567,26 +581,6 @@ class SecretRealmTask(Task):
                     f"；进入战斗={'-' if eb is None else f'{eb[2]:.3f}'}", level="debug")
         except Exception as e:
             ctx.log(f"[调试] S_NAV 点击后诊断异常（忽略）：{e}", level="debug")
-
-    # ---- [调试] 点击诊断截图：点击任务栏区域中心/补点存一张（共用 nav_debug_max_shots 上限）----
-    def _diag_click(self, ctx, scene, scene_rect, loop, label, point):
-        """保存点击诊断截图（仅 debug_log 开启时），类似 dbg_nav_..._命中 只存一张。
-        现在点的是任务栏区域中心：没有模板/分数，截图只标点击十字。共用 nav_debug_max_shots 上限。"""
-        if not self._debug_on(ctx):
-            return
-        if getattr(self, "_nav_dbg_n", 0) >= int(loop.get("nav_debug_max_shots", 8)):
-            return
-        if scene is None or scene_rect is None or point is None:
-            return
-        try:
-            note = "nav_region_reclick" if "补点" in label else "nav_region_click"
-            ctx.debug_click_snapshot(
-                "left", point[0], point[1],
-                scene=scene, rect=scene_rect, note=note,
-            )
-            self._nav_dbg_n = getattr(self, "_nav_dbg_n", 0) + 1
-        except Exception as e:
-            ctx.log(f"[调试] 点击诊断异常：{e}", level="debug")
 
     def _enter_battle(self, rec):
         rec["entered_battle"] = True

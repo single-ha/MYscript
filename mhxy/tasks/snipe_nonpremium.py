@@ -51,6 +51,29 @@ class SnipeNonpremiumTask(Task):
         "watchlist": False,
     }
 
+    # ---- 任务专用窗口选择（每次运行前由页面勾选并注入本次运行配置，不进配置文件、不看全局 targets）----
+    @staticmethod
+    def _task_targets(ctx):
+        return (ctx.task_cfg("snipe_nonpremium").get("targets") or {})
+
+    @staticmethod
+    def _has_selection(targets):
+        if targets.get("multi_indices"):
+            return True
+        si = targets.get("single_index")
+        return ((not targets.get("multi")) and isinstance(si, int)
+                and not isinstance(si, bool) and si >= 0)
+
+    def _selected_windows(self, ctx):
+        targets = self._task_targets(ctx)
+        if not self._has_selection(targets):
+            return []
+        return ctx.select_windows(targets=targets)
+
+    def _is_multi_selection(self, ctx):
+        targets = self._task_targets(ctx)
+        return bool(targets.get("multi")) or len(targets.get("multi_indices") or []) > 1
+
     # ---- 启动前自检 ----
     def preflight(self, ctx):
         tc = ctx.task_cfg(self.name)
@@ -69,8 +92,12 @@ class SnipeNonpremiumTask(Task):
             problems.append("购买个数未设置 —— 请在页面填「要买几个」")
         if int(loop.get("max_price", 0)) <= 0:
             problems.append("目标限价未设置 —— 请在页面填「低于多少才买」")
-        if not ctx.select_windows():
-            problems.append(f"没找到/没选中目标窗口（标题含「{ctx.window.title_substr}」），请先打开游戏并选好窗口")
+        targets = self._task_targets(ctx)
+        if not self._has_selection(targets):
+            problems.append("抢非珍品还没选择窗口 —— 请在「抢非珍品」页「选择窗口：」处勾选要操作的号"
+                            "（与侧栏「选择窗口」互相独立）")
+        elif not self._selected_windows(ctx):
+            problems.append("没找到抢非珍品所选窗口 —— 请确认游戏已打开，并在「抢非珍品」页重新勾选")
         return (len(problems) == 0), problems
 
     # ---- 主体 ----
@@ -96,15 +123,18 @@ class SnipeNonpremiumTask(Task):
             ctx.log("⚠ 当前非管理员权限：游戏窗口在前台时鼠标可能无法移动/点击（UIPI 拦截），"
                     "请用『以管理员身份运行』重开。", level="warn")
 
-        contexts = self._resolve_contexts(ctx, False)
+        multi = self._is_multi_selection(ctx)
+        switch_delay = ctx.cfg.get("targets", {}).get("switch_delay_sec", 0.15)
+        contexts = self._resolve_contexts(ctx, multi)
         if not contexts:
-            ctx.log("没找到/没选中目标窗口，已停止。", level="error")
+            ctx.log("没找到抢非珍品所选窗口，已停止 —— 请确认游戏已打开，并在「抢非珍品」页重新勾选。",
+                    level="error")
             return
-        wctx = contexts[0]      # 单物品：只操作「选择窗口」里选的队长号，不做多开轮转
         price_region = regions.get("price_region")
         listing = regions.get("listing")
 
-        ctx.log(f"启动完成：目标限价 < {max_price}，计划购买 {target_count} 个，"
+        ctx.log(f"启动完成：{('多开轮转 ' + str(len(contexts)) + ' 个号') if multi else '单号'}，"
+                f"目标限价 < {max_price}，计划购买 {target_count} 个，"
                 f"OCR 置信度阈值 {ocr_thr}，检测区：{'整窗' if not listing else '手动框选'}。"
                 "请确认已在要抢物品的商品页。")
         ctx.log("演练模式（只读价不下单）" if dry_run else "★ 实战模式：达到限价会真正下单 ★",
@@ -114,121 +144,118 @@ class SnipeNonpremiumTask(Task):
         rounds = 0
         self._last_empty_log = 0.0
         self._last_prepare_log = 0.0
-        while not ctx.should_stop():
-            if wctx.window.rect() is None:
-                # 窗口失效：尝试重新枚举
-                fresh = self._resolve_contexts(ctx, False)
-                if not fresh:
-                    ctx.log("暂时没检测到目标窗口，等待…", level="warn")
-                    self._interruptible_sleep(ctx, 2.0)
+        while not ctx.should_stop() and bought < target_count:
+            contexts = self._ensure_contexts(ctx, contexts, multi)
+            if not contexts:
+                self._interruptible_sleep(ctx, 2.0)
+                continue
+            for wctx in contexts:
+                if ctx.should_stop() or bought >= target_count:
+                    break
+                if not self._prepare_window(wctx, multi):
+                    now = time.time()
+                    if now - self._last_prepare_log >= 2.0:
+                        self._last_prepare_log = now
+                        wctx.log("窗口切前台失败或已停止，本轮跳过、下轮重试…", level="warn")
+                    self._interruptible_sleep(ctx, refresh_interval)
                     continue
-                wctx = fresh[0]
-            if not self._prepare_window(wctx, False):
-                now = time.time()
-                if now - self._last_prepare_log >= 2.0:
-                    self._last_prepare_log = now
-                    ctx.log("窗口切前台失败或已停止，本轮跳过、下轮重试…", level="warn")
-                self._interruptible_sleep(ctx, refresh_interval)
-                continue
-            wctx.mouse.maybe_idle()
-            rounds += 1
+                wctx.mouse.maybe_idle()
+                rounds += 1
 
-            # 1) 刷新（坊→摊），与抢关注同一套
-            if not self._enter_shelf(wctx):
-                self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
-                continue
-            # 2) 自适应等加载（沿用价格区域帧差判静止）
-            price_rect = wctx.window.region_to_screen_rect(price_region)
-            if price_rect is None:
-                self._interruptible_sleep(ctx, 0.5)
-                continue
-            scene = self._wait_region_loaded(wctx, price_rect, loop)
-            if scene is None:
-                continue
-            # 3) 读价：OCR 逐行得到 (price, 行中心y, 置信度)
-            try:
-                prices = ocr_mod.read_prices(scene, min_conf=ocr_thr)
-            except RuntimeError as e:
-                # 引擎初始化失败（依赖/模型缺失）——继续跑也没意义，直接终止
-                ctx.log(str(e), level="error")
-                return
-            except Exception:
-                # 单帧切分/识别异常：跳过本轮继续刷新（下方诊断会节流打日志），别让整单任务挂掉
-                prices = []
-            if not prices:
-                # 读不出价格时打印诊断（节流，约每 3 秒一条），落盘标注图定位框选/识别问题
-                now = time.time()
-                if now - self._last_empty_log >= 3.0:
-                    self._last_empty_log = now
-                    diag = ocr_mod.diagnose_region(
-                        scene, min_conf=ocr_thr, save_dir=self._diag_dir(ctx))
-                    raw = "、".join(f"{cy:.0f}:{text}({score:.2f})"
-                                    for cy, text, score, _price in diag.get("rows", [])[:12])
-                    ctx.log(f"本屏没读出价格：{diag.get('reason', '无有效行')}；"
-                            f"切出 {diag['n_rows']} 行，逐行 OCR[{raw}]。", level="warn")
-                    if diag.get("annotated"):
-                        ctx.log(f"诊断标注图：{diag['annotated']}；干净原图：{diag.get('raw_image')}。",
-                                level="warn")
-                self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
-                continue
-            # 4) 选「价格最低且低于限价」的那一行（同物品多在售，捡最便宜的）
-            cand = min(prices, key=lambda p: p[0])
-            price, row_cy, mean_s = cand
-            # 每轮都打印当前识别到的最低价，方便核对识别准不准
-            ctx.log(f"本屏识别到 {len(prices)} 行，最低价 {price}（限价 {max_price}，"
-                    f"已买 {bought}/{target_count}）", level="info")
-            if price >= max_price:
-                self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
-                continue
-            # 5) 命中低价 → 点该商品行 → 购买 → 确认
-            click_xy = self._row_click_xy(wctx, price_rect, row_cy, listing)
-            ctx.log(f"★ 发现低价 {price} < {max_price}（OCR 置信度 {mean_s:.3f}）@ {click_xy}，下单…",
-                    level="hit")
-            if dry_run:
-                ctx.log("  [演练] 不下单。确认无误后到页面关掉演练模式。")
-            else:
-                if self._buy_sequence(wctx, click_xy, snipe_speed, loop):
-                    bought += 1
-                    ctx.log(f"已完成第 {bought}/{target_count} 次购买（成交价 {price}）。", level="hit")
-                    if bought >= target_count:
-                        ctx.log(f"已买够 {target_count} 个，任务完成，自动停止。", level="hit")
-                        break
+                # 1) 刷新（坊→摊），与抢关注同一套
+                if not self._enter_shelf(wctx):
+                    self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
+                    continue
+                # 2) 自适应等加载（沿用价格区域帧差判静止）
+                price_rect = wctx.window.region_to_screen_rect(price_region)
+                if price_rect is None:
+                    self._interruptible_sleep(ctx, 0.5)
+                    continue
+                scene = self._wait_region_loaded(wctx, price_rect, loop)
+                if scene is None:
+                    continue
+                # 3) 读价：OCR 逐行得到 (price, 行中心y, 置信度)
+                try:
+                    prices = ocr_mod.read_prices(scene, min_conf=ocr_thr)
+                except RuntimeError as e:
+                    # 引擎初始化失败（依赖/模型缺失）——继续跑也没意义，直接终止
+                    ctx.log(str(e), level="error")
+                    return
+                except Exception:
+                    # 单帧切分/识别异常：跳过本轮继续刷新（下方诊断会节流打日志），别让整单任务挂掉
+                    prices = []
+                if not prices:
+                    # 读不出价格时打印诊断（节流，约每 3 秒一条），落盘标注图定位框选/识别问题
+                    now = time.time()
+                    if now - self._last_empty_log >= 3.0:
+                        self._last_empty_log = now
+                        diag = ocr_mod.diagnose_region(
+                            scene, min_conf=ocr_thr, save_dir=self._diag_dir(ctx))
+                        raw = "、".join(f"{cy:.0f}:{text}({score:.2f})"
+                                        for cy, text, score, _price in diag.get("rows", [])[:12])
+                        wctx.log(f"本屏没读出价格：{diag.get('reason', '无有效行')}；"
+                                 f"切出 {diag['n_rows']} 行，逐行 OCR[{raw}]。", level="warn")
+                        if diag.get("annotated"):
+                            wctx.log(f"诊断标注图：{diag['annotated']}；干净原图：{diag.get('raw_image')}。",
+                                     level="warn")
+                    self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
+                    continue
+                # 4) 选「价格最低且低于限价」的那一行（同物品多在售，捡最便宜的）
+                cand = min(prices, key=lambda p: p[0])
+                price, row_cy, mean_s = cand
+                # 每轮都打印当前识别到的最低价，方便核对识别准不准
+                wctx.log(f"本屏识别到 {len(prices)} 行，最低价 {price}（限价 {max_price}，"
+                         f"已买 {bought}/{target_count}）", level="info")
+                if price >= max_price:
+                    self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
+                    continue
+                # 5) 命中低价 → 点该商品行 → 购买 → 确认
+                click_xy = self._row_click_xy(wctx, price_rect, row_cy, listing)
+                wctx.log(f"★ 发现低价 {price} < {max_price}（OCR 置信度 {mean_s:.3f}）@ {click_xy}，下单…",
+                         level="hit")
+                if dry_run:
+                    wctx.log("  [演练] 不下单。确认无误后到页面关掉演练模式。")
                 else:
-                    ctx.log("本次下单序列未完整（可能没成交），不计入个数，继续刷新。", level="warn")
-                self._interruptible_sleep(ctx, self._jitter(cooldown, ctx))
+                    if self._buy_sequence(wctx, click_xy, snipe_speed, loop):
+                        bought += 1
+                        wctx.log(f"已完成第 {bought}/{target_count} 次购买（成交价 {price}）。", level="hit")
+                        if bought >= target_count:
+                            wctx.log(f"已买够 {target_count} 个，任务完成，自动停止。", level="hit")
+                            break
+                    else:
+                        wctx.log("本次下单序列未完整（可能没成交），不计入个数，继续刷新。", level="warn")
+                    self._interruptible_sleep(ctx, self._jitter(cooldown, ctx))
+                if multi and len(contexts) > 1 and not ctx.should_stop():
+                    self._interruptible_sleep(ctx, self._jitter(switch_delay, ctx))
         ctx.log(f"已停止。共刷新 {rounds} 轮，成功计数 {bought}/{target_count}。")
 
     # ---- 读价诊断图落盘目录（captures 下单独子目录；业务留证、不受调试开关控制）----
     def _diag_dir(self, ctx):
         return str(CAPTURES_DIR / "抢非珍品读价诊断")
 
-    # ---- 单窗口上下文：只盯「选择窗口」里选的队长号，不做多开轮转 ----
-    def _captain_index(self, ctx, n_wins):
-        """复用全局共享 tasks.teaming.captain_index（「选择窗口」卡片上的队长单选），
-        它是【所选窗口列表】里的序号（0 起），与抓鬼/周常等多人任务同一口径。
-        没选/越界时回退到第一个选中号并告警，避免把点击落到错误的窗口。"""
-        try:
-            cap = int(ctx.task_cfg("teaming").get("captain_index", 0) or 0)
-        except (TypeError, ValueError):
-            cap = 0
-        if not (0 <= cap < n_wins):
-            ctx.log(f"队长序号 号{cap + 1} 越界（当前选中 {n_wins} 个窗口），"
-                    "改用第一个选中号；请在侧栏「选择窗口」重选队长。", level="warn")
-            return 0
-        return cap
-
-    def _resolve_contexts(self, ctx, multi=False):
-        """按 targets 配置选出目标窗口并绑到主 ctx，返回 [ctx]；找不到返回 []。
-        执行窗口 = 选中的队长号（不写死号1）；单开/多开都只操作这一个号。"""
-        wins = ctx.select_windows()
+    # ---- 按本次运行注入的专用窗口选择构造上下文（不看全局 targets）----
+    def _resolve_contexts(self, ctx, multi=False, wins=None):
+        """单开→复用主 ctx 绑到所选窗口；多开→每个号一个子上下文(带「号N」标签)。
+        找不到任何所选窗口返回 []。"""
+        wins = self._selected_windows(ctx) if wins is None else wins
         if not wins:
             return []
-        cap = self._captain_index(ctx, len(wins))
-        w = wins[cap]
-        ctx.window = w
-        ctx.log(f"抢非珍品在队长号执行：号{self._window_no(w, cap)}"
-                f"（所选窗口第 {cap + 1}/{len(wins)} 个）", level="info")
+        if multi:
+            return [ctx.make_child(w, f"号{self._window_no(w, i)}") for i, w in enumerate(wins)]
+        ctx.window = wins[0]
+        ctx.log(f"抢非珍品在所选窗口执行：号{self._window_no(wins[0], 0)}", level="info")
         return [ctx]
+
+    def _ensure_contexts(self, ctx, contexts, multi):
+        """每轮开头校验窗口是否还在；任一失效就按本次选择重新枚举。"""
+        if contexts and all(c.window.rect() is not None for c in contexts):
+            return contexts
+        fresh = self._resolve_contexts(ctx, multi)
+        if not fresh:
+            ctx.log("暂时没检测到目标窗口，等待…", level="warn")
+        elif len(fresh) != len(contexts):
+            ctx.log(f"目标窗口数变化：现 {len(fresh)} 个。", level="info")
+        return fresh
 
     def _prepare_window(self, wctx, multi=False):
         """操作前确保窗口有效并切到前台（不切会点到脚本界面上）；

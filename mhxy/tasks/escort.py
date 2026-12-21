@@ -233,14 +233,8 @@ class EscortTask(Task):
             ctx.log("打不开活动界面（open_activity 快捷键未配置），放弃该号。", level="error")
             rec["done"] = True
             return
-        # 先确认「活动」界面真的弹好了再翻找卡片（标了 activity_ui_flag 生效；未标/超时退回原固定等待）。
-        opened = self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
-        if opened:
-            ctx.log("活动界面已就绪，滚轮翻找「运镖」…")
-        else:
-            ctx.log("已打开活动，等活动界面就绪（未标定 activity_ui_flag 或等待超时，按固定时长继续）…",
-                    level="warn")
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+        # 先确认「活动」界面真的弹好了再翻找卡片（_wait_activity_ui 内部按标定/未标定等待并打日志）。
+        self._wait_activity_ui(ctx, threshold, loop.get("activity_ui_wait_sec", 3.0))
         # 切到「日常活动」标签再找卡：各号各自记住上次页签，停在别的标签时面板开着却没有运镖卡
         # （daily_activity_tab 未标定/匹配失败静默跳过，与抓鬼/副本一致）。
         self._click_daily_activity_tab(ctx, threshold)

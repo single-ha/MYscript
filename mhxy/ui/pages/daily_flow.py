@@ -4,13 +4,13 @@
 与「日常」页共享同一份配置（tasks.daily.steps 等）。本弹窗职责：
   · 把刷副本拆成 5 个独立子任务行（60侠士/70侠士/60普通1/60普通2/70普通），
     各自独立启停、拖拽排序，彻底替代旧页里合并的「刷副本」一行。
-  · 流程控制（定时延后/自动整理/跑完关机）也作为 steps 里的可拖拽行：可改/＋/✕/排序，
-    不占执行序号，右侧开关决定是否生效；「定时」行内带一个 HH:MM 时刻输入框
-    （存 timing 步骤的 time，关开关也记住时刻）。保存时三项同步回引擎仍在读的旧字段
-    （loop.schedule / loop.shutdown_after / organize_bag.auto_organize），引擎零改动，
-    生效时机固定（定时=链开头、整理=任务之间、关机=链结尾），与拖拽位置无关。
+  · 流程控制（定时延后/整理背包/跑完关机）也作为 steps 里的可拖拽行：可改/＋/✕/排序，
+    右侧开关决定是否生效；「定时」行内带一个 HH:MM 时刻输入框
+    （存 timing 步骤的 time，关开关也记住时刻）。保存时同步回引擎仍在读的旧字段
+    （loop.schedule / loop.shutdown_after）：
+    定时/整理按你拖到的位置执行（到该步再等待/整理），关机仍在整条链跑完后固定生效。
     「组队」「解散队伍」同样是可拖到任意位置、到点真正执行的步骤。
-  · 整体时间上限、自动拓印保留在顶部固定设置（不参与拖拽）。
+  · 整体时间上限、自动拓印、自动整理背包保留在顶部固定设置（不参与拖拽）。
 配置与「日常」页读同一份 tasks.daily.steps / loop，两边数据互通。
 本弹窗不放「开始日常」与「调整窗口」按钮（启动在起始页日常卡 / 后台由「日常」页承载）。
 
@@ -27,9 +27,10 @@ from ...core import config as cfg_mod
 from ...tasks import get_task
 from ...tasks.daily import (
     CHAINABLE, TEAM_STEPS, TEAM_STEP_TITLES,
-    ORGANIZE_STEP, ORGANIZE_STEP_TITLE, REPEATABLE_STEPS, FLOW_ORDERED_KEY,
+    ORGANIZE_STEP, ORGANIZE_STEP_TITLE, FLOW_ORDERED_KEY,
     FLOW_TIMING_STEP, FLOW_SHUTDOWN_STEP, FLOW_SINGLE_STEPS, FLOW_STEPS,
-    normalize_flow_steps, normalize_hhmm,
+    FLOW_TIMING_INLINE_KEY, normalize_flow_steps, normalize_hhmm,
+    timing_summary_label,
 )
 from ..common import Card, Tooltip, bind_wraplength, required_regions, required_templates
 from .flow_items import TaskFlowItem, FlowControlItem
@@ -69,7 +70,9 @@ class DailyFlowPage(ctk.CTkToplevel):
         self.var_limit = ctk.StringVar(value="0")
         # 定时时刻已挪到「定时延后执行」行内输入框（存 timing 步骤的 time，保存时
         # 同步到引擎读的 tasks.daily.loop.schedule），本弹窗不再有独立的定时变量/控件。
+        # （该字段仅为旧字段兼容/定时步骤回显；定时按存储位置执行，不再启动前预等待。）
         self.switch_auto_tuoying = None
+        self.switch_auto_organize = None
 
         self.title("日常流程控制")
         self.geometry("760x720")
@@ -139,8 +142,8 @@ class DailyFlowPage(ctk.CTkToplevel):
         title.grid(row=0, column=0, sticky="w")
         Tooltip(title, "列表里的每一行都是真正的执行步骤，整行拖拽即可排序，到点按顺序跑；\n"
                        "「组队」「解散队伍」也是可拖到任意位置的步骤，各号汇合后集体执行。\n"
-                       "行前序号就是真实执行先后：定时固定为第 1 步、跑完关机固定为最后一步\n"
-                       "（与拖到哪无关），自动整理按你拖到的位置编号；停用行不编号。",
+                       "行前序号就是真实执行先后：定时/整理按你拖到的位置编号并生效，\n"
+                       "跑完关机固定在最后一步（与拖到哪无关）；停用行不编号。",
                 self.fonts)
         ctk.CTkButton(bar, text="完成", font=self.fonts["btn"], width=96, height=34,
                       corner_radius=T.RADIUS_SM, fg_color=T.ACCENT,
@@ -173,6 +176,23 @@ class DailyFlowPage(ctk.CTkToplevel):
             row, text="", width=44, progress_color=T.ACCENT, fg_color=T.BTN,
             button_color=T.ON_ACCENT, command=self._toggle_auto_tuoying)
         self.switch_auto_tuoying.pack(side="left", padx=(8, 0))
+
+        # 第二行：旧版「自动整理背包」独立开关（检测背包满图标，满了才整理；
+        # 与流程里的「整理背包」步骤不同，那个不检测满、走到即直接整理）。
+        row2 = ctk.CTkFrame(card, fg_color="transparent")
+        row2.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
+        lbl_auto_org = ctk.CTkLabel(
+            row2, text="自动整理背包（任务交接处检测背包满图标，满了才整理）",
+            font=self.fonts["body"], text_color=T.TEXT)
+        lbl_auto_org.pack(side="left")
+        self.switch_auto_organize = ctk.CTkSwitch(
+            row2, text="", width=44, progress_color=T.ACCENT, fg_color=T.BTN,
+            button_color=T.ON_ACCENT, command=self._toggle_auto_organize)
+        self.switch_auto_organize.pack(side="left", padx=(8, 0))
+        Tooltip(lbl_auto_org,
+                "旧版任务交接处自动整理：检测到「背包满图标」才整理，没满跳过。\n"
+                "与流程里的「整理背包」步骤不同：那个不检测背包满，走到就整理。",
+                self.fonts)
 
     # ------------------------------------------------------------------ 主体
     def _build_body(self):
@@ -207,11 +227,11 @@ class DailyFlowPage(ctk.CTkToplevel):
         self._removed = [t for t in (tc.get("removed_tasks") or [])]
         # 旧开关字段（流程伪步骤还没进 steps 的旧 config 用它做一次性迁移）
         # timing 直接给已存的时间串（空串=关）；迁移成行时把时刻一并带上。
+        # 注意：organize_bag.auto_organize 不再迁移成「整理背包」步骤——它现在是顶部
+        # 「自动整理背包」独立开关（检测满图标才整理），与流程里的「整理背包」步骤分开。
         legacy = {
             FLOW_TIMING: ((tc.get("loop") or {}).get("schedule", "") or ""),
             FLOW_SHUTDOWN: bool((tc.get("loop") or {}).get("shutdown_after", False)),
-            FLOW_ORGANIZE: bool(cfg_mod.task_config(self.app.cfg, "organize_bag")
-                                .get("auto_organize", False)),
         }
         self._steps = self._normalize(tc.get("steps", []), self._removed, legacy)
         loopc = tc.get("loop", {}) or {}
@@ -232,6 +252,12 @@ class DailyFlowPage(ctk.CTkToplevel):
                 self.switch_auto_tuoying.select()
             else:
                 self.switch_auto_tuoying.deselect()
+        if self.switch_auto_organize is not None:
+            ob_tc = cfg_mod.task_config(self.app.cfg, "organize_bag")
+            if ob_tc.get("auto_organize", False):
+                self.switch_auto_organize.select()
+            else:
+                self.switch_auto_organize.deselect()
 
     # ------------------------------------------------------------------ 抓鬼轮数（日常流专用）
     def zhuagui_rounds_value(self):
@@ -327,8 +353,8 @@ class DailyFlowPage(ctk.CTkToplevel):
     # ------------------------------------------------------------------ 行控件回调
     def on_flow_toggle(self, key, on):
         """FlowControlItem 开关：step.enabled 已在行控件里改好，这里整表存盘即可
-        （_save_steps 会同步 loop.schedule / shutdown_after / auto_organize 旧字段）。
-        不整表重建，就地保留开关/胶囊状态（避免闪烁）；重排序号（定时/关机开关会改变首尾号）
+        （_save_steps 会同步 loop.schedule / shutdown_after 旧字段）。
+        不整表重建，就地保留开关/胶囊状态（避免闪烁）；重排序号（关机开关会改变末号）
         并即时带上/去掉执行链摘要标签。"""
         self._save_steps()
         self._renumber()
@@ -351,27 +377,24 @@ class DailyFlowPage(ctk.CTkToplevel):
 
     def _renumber(self):
         # 徽标序号严格按**引擎真实执行顺序**编号（user 2026-11-01：眼睛看到的序号要和干活顺序
-        # 一致，定时/关机也要号），而不是按行在列表里的视觉位置：
-        #   ① 定时：启用则恒为第 1 步（引擎在整条链启动前等时刻，固定链首，与被拖到哪无关）；
-        #   ② 中段：按存储绝对序的启用步——普通任务/组队/解散 + 每个启用的「自动整理背包」
-        #      （整理可有多个，各按其位置），依次连续编号；
-        #   ③ 关机：启用则恒为最后一步（所有号跑完整条链后才关机，固定链尾）。
-        # 停用行/空白占位显「·」；定时或关机停用时其号消失、中段序号仍与执行序一致。
+        # 一致），而不是按行在列表里的视觉位置：
+        #   ① 中段：按存储绝对序的启用步——普通任务/组队/解散 + 定时 + 每个启用的「整理背包」
+        #      （定时/整理各按其拖到的位置编号，整理可有多个）；
+        #   ② 关机：启用则恒为最后一步（所有号跑完整条链后才关机，固定链尾，与拖到哪无关）。
+        # 停用行/空白占位显「·」；关机停用时其号消失，中段序号仍与执行序一致。
         runs = []           # 真正会执行的行控件，按执行先后
-        timing = shutdown = None
+        shutdown = None
         for entry in self._flat:
             item = self._items[entry[1]]
             if item.kind == "task":
                 if item.runs_now():
                     runs.append(item)
             elif item.kind == "flow" and bool(getattr(item, "enabled", False)):
-                if item.name == FLOW_TIMING:
-                    timing = item
-                elif item.name == FLOW_SHUTDOWN:
+                if item.name == FLOW_SHUTDOWN:
                     shutdown = item
                 else:
-                    runs.append(item)     # 整理：按其存储位置就地编号
-        ordered = ([timing] if timing else []) + runs + ([shutdown] if shutdown else [])
+                    runs.append(item)     # 定时/整理：按其存储位置就地编号
+        ordered = runs + ([shutdown] if shutdown else [])
         for entry in self._flat:
             self._items[entry[1]].clear_number()
         for i, item in enumerate(ordered, start=1):
@@ -380,12 +403,11 @@ class DailyFlowPage(ctk.CTkToplevel):
 
     def _refresh_exec_order(self):
         # 摘要严格镜像引擎真实执行顺序（与行前徽标序号、「共N项」完全一致）：
-        # 定时=第 1 步、关机=最后一步（引擎固定首尾，与拖拽位置无关），中段的任务/组队/解散/
-        # 每个启用的自动整理背包按各自存储位置排列；停用行与空白占位不计。
-        # 定时标签带真实时刻「⏰HH:MM开始执行」，与起始页日常卡摘要同格式、同源（step.time）。
-        flow_label = {FLOW_ORGANIZE: "🎒整理背包",
-                      FLOW_SHUTDOWN: "🔌关机"}
-        middle, timing, shutdown = [], None, None
+        # 任务/组队/解散/定时/每个启用的整理背包按各自存储位置排列；关机固定最后一步；
+        # 停用行与空白占位不计。定时标签带真实时刻「⏰HH:MM延时执行」，与起始页日常卡摘要
+        # 同格式、同源（step.time）。
+        flow_label = {FLOW_ORGANIZE: "🎒整理背包"}
+        middle, shutdown = [], None
         for entry in self._flat:
             item = self._items[entry[1]]
             if item.kind == "task":
@@ -401,12 +423,12 @@ class DailyFlowPage(ctk.CTkToplevel):
                     continue
                 if name == FLOW_TIMING:
                     hhmm = normalize_hhmm(item.step.get("time"))
-                    timing = f"⏰{hhmm}开始执行"
+                    middle.append(timing_summary_label(hhmm))
                 elif name == FLOW_SHUTDOWN:
-                    shutdown = flow_label[name]
+                    shutdown = "🔌关机"
                 else:
                     middle.append(flow_label.get(name, item.label_text))
-        parts = ([timing] if timing else []) + middle + ([shutdown] if shutdown else [])
+        parts = middle + ([shutdown] if shutdown else [])
         # 「共N项」= 真正会执行的步骤总数（含定时/每个整理/关机），与行前徽标的最大号一致。
         n_total = len(parts)
         if parts:
@@ -428,6 +450,8 @@ class DailyFlowPage(ctk.CTkToplevel):
         # 这条链是流程控制弹窗排定并保存的：要求引擎严格按上面 steps 的存储顺序执行
         # （哪怕全是普通任务、没有组队/解散/整理伪步骤，也不再按多人/单人分区重排）。
         tc[FLOW_ORDERED_KEY] = True
+        # timing 已是按存储位置执行的链中步骤，标记旧配置一次性首移迁移已完成（避免下次加载再挪）。
+        tc[FLOW_TIMING_INLINE_KEY] = True
         loopc = tc.setdefault("loop", {})
         try:
             loopc["time_limit_min"] = max(0.0, round(float(self.var_limit.get()), 1))
@@ -444,11 +468,8 @@ class DailyFlowPage(ctk.CTkToplevel):
             loopc["schedule"] = tstep["time"]
         else:
             loopc["schedule"] = ""
-        # 自动整理背包：链中任一 organize 步开启即置位（供旧交接点逻辑/其它页面开关回显；
-        # 新结构链下引擎按 organize 步的位置执行，可放多个）。
-        obtc = cfg_mod.task_config(cfg, "organize_bag")
-        obtc["auto_organize"] = self._flow_on(FLOW_ORGANIZE)
-        cfg_mod.set_task_config(cfg, "organize_bag", obtc)
+        # 自动整理背包已拆成顶部独立开关（直接写 organize_bag.auto_organize），
+        # 保存流程步骤时不再从「整理背包」步骤派生/覆盖它。
         cfg_mod.set_task_config(cfg, self.TASK_NAME, tc)
         cfg_mod.save_config(cfg)
         self.app.cfg = cfg
@@ -601,20 +622,26 @@ class DailyFlowPage(ctk.CTkToplevel):
         self._steps = new_steps
 
     # ------------------------------------------------------------------ 行内任务按钮（改 / 加 / 移除）
+    def _change_task_choices(self, step):
+        """该行可换成的任务/动作列表：普通任务、组队/解散、整理背包可重复出现（已存在也列出）；
+        定时/关机整条链至多一个（仅当其余行里没有时才列出）。"""
+        present = {s["task"] for s in self._steps if s is not step}
+        choices = [t for t in CHAINABLE if t != "dungeon"]
+        choices += list(TEAM_STEPS)
+        choices += [t for t in FLOW_STEPS
+                    if t == FLOW_ORGANIZE or (t in FLOW_SINGLE and t not in present)]
+        return choices
+
     def _change_task(self, key):
         item = self._items.get(key)
         if item is None or getattr(item, "step", None) is None:
             return
         step, old = item.step, item.name
-        present = {s["task"] for s in self._steps if s is not step}
-        # 普通任务、定时、关机是单例（已存在的不再列出）；组队/解散/整理允许在流程里放多个。
-        repeatable = set(REPEATABLE_STEPS)
-        choices = [t for t in CHAINABLE if t != "dungeon" and t not in present]
-        choices += [t for t in TEAM_STEPS if t in repeatable or t not in present]
-        choices += [t for t in FLOW_STEPS
-                    if t == FLOW_ORGANIZE or (t in FLOW_SINGLE and t not in present)]
+        # 普通任务、组队/解散、整理背包都允许在流程里放多个（同一任务可反复添加）；
+        # 只有定时、关机仍是整条链至多一个（timing 按流程位置到点等待，shutdown 固定链尾）。
+        choices = self._change_task_choices(step)
         if not choices:
-            self._log_line("没有可更换的任务/动作了（普通任务、定时、关机整条链各只能有一个）。", "warn")
+            self._log_line("没有可更换的任务/动作了（定时、关机整条链各只能有一个）。", "warn")
             return
         disp = [self._task_display_name(t) for t in choices]
         win = ctk.CTkToplevel(self)
@@ -720,6 +747,17 @@ class DailyFlowPage(ctk.CTkToplevel):
         self._log_line(f"已把「{self._task_display_name(name)}」移出流程。", "info")
 
     # ------------------------------------------------------------------ 控制区回调
+    def _toggle_auto_organize(self):
+        on = bool(self.switch_auto_organize.get())
+        cfg = cfg_mod.load_config()
+        ob_tc = cfg.setdefault("tasks", {}).setdefault("organize_bag", {})
+        ob_tc["auto_organize"] = on
+        cfg_mod.save_config(cfg)
+        self.app.cfg = cfg
+        self._log_line(("已开启「自动整理背包」：任务交接处检测背包满图标，满了才整理。" if on
+                        else "已关闭「自动整理背包」：任务交接处不再检测背包满。"),
+                       "info" if on else "warn")
+
     def _toggle_auto_tuoying(self):
         on = bool(self.switch_auto_tuoying.get())
         cfg = cfg_mod.load_config()

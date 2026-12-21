@@ -4,7 +4,7 @@
 
 设计要点（改这里前先读）：
 - 本卡**只放运行控制 + 只读执行链**（user 2026-11-01 拍板）：整体时间上限、跑完解散、跑完关机、
-  定时延后、自动整理背包、已组队、自动拓印等开关/设置一律不在本卡出现；它们在「日常流程控制」
+  定时延后、整理背包、已组队、自动拓印等开关/设置一律不在本卡出现；它们在「日常流程控制」
   二级弹窗（定时/关机/整理/时间上限/拓印）及对应配置页（组队、整理背包、拓印）里改，引擎统一
   读 config，本卡不再持有这些变量、也不写这些命名空间。
 - 运行仍由「日常」页单例持有的 runner 承载——本卡只是入口 + 状态镜像：点「开始日常」=
@@ -26,7 +26,8 @@ from ..tasks import get_task
 from ..tasks.daily import (CHAINABLE, TEAM_STEPS, TEAM_STEP_TITLES,
                            ORGANIZE_STEP, FLOW_TIMING_STEP, FLOW_SHUTDOWN_STEP,
                            DUNGEON_SUB_TASKS, MULTI_BARRIER,
-                           get_selected_dungeon_titles, normalize_flow_steps)
+                           get_selected_dungeon_titles, normalize_flow_steps,
+                           normalize_hhmm, timing_summary_label)
 from ..tasks.dungeon_base import DUNGEON_CALIBRATION
 from .common import (Tooltip, required_regions, required_templates,
                      optional_templates)
@@ -61,30 +62,52 @@ def task_title(name, cfg=None):
     return title
 
 
+def _flow_rows(cfg):
+    """按统一口径规整出当前生效的 steps 行（含旧 loop.schedule / shutdown_after 迁移；
+    不再把 organize_bag.auto_organize 当成「整理背包」步骤——它现在是自动整理背包独立开关）。"""
+    tasks = cfg.get("tasks", {}) or {}
+    d = tasks.get("daily", {}) or {}
+    loop = d.get("loop", {}) or {}
+    legacy = {
+        FLOW_TIMING_STEP: (loop.get("schedule", "") or ""),
+        FLOW_SHUTDOWN_STEP: bool(loop.get("shutdown_after", False)),
+    }
+    return normalize_flow_steps(d.get("steps") or [], d.get("removed_tasks") or (), legacy)
+
+
+def _timing_hhmm(cfg):
+    """启用中的定时步骤时刻（"HH:MM"）；未启用/无定时步返回空串。"""
+    for row in _flow_rows(cfg):
+        if row.get("task") == FLOW_TIMING_STEP and row.get("enabled"):
+            return normalize_hhmm(row.get("time"))
+    return ""
+
+
+def _shutdown_on(cfg):
+    """关机步骤是否启用（引擎固定整条链跑完后处理）。"""
+    return any(row.get("task") == FLOW_SHUTDOWN_STEP and row.get("enabled")
+               for row in _flow_rows(cfg))
+
+
 def enabled_chain_entries(cfg):
     """本趟真正执行的【摘要用】条目列表，顺序/口径与流程控制弹窗、引擎 `_enabled_steps`
     严格同源（都走 tasks.daily.normalize_flow_steps），保证「弹窗顺序 == 起始页摘要 == 实跑顺序」。
 
     严格按规整后的存储顺序输出：
-    - 普通 CHAINABLE 任务：只取启用的（去重、隐藏聚合 dungeon，缺省任务按 CHAINABLE 补末尾）；
-    - 组队/解散、自动整理背包：可重复出现，按各自存储位置逐个计入（停用的不计）；
-    - 定时/关机不在此输出（chain_parts 按 loop.schedule / shutdown_after 贴链首/链尾）。
-    返回每项为 (kind, name)：kind∈{"task","team","organize"}。"""
-    d = ((cfg.get("tasks", {}) or {}).get("daily", {}) or {})
-    legacy = {
-        FLOW_TIMING_STEP: ((d.get("loop", {}) or {}).get("schedule", "") or ""),
-        FLOW_SHUTDOWN_STEP: bool((d.get("loop", {}) or {}).get("shutdown_after", False)),
-        ORGANIZE_STEP: bool(((cfg.get("tasks", {}) or {}).get("organize_bag", {}) or {})
-                            .get("auto_organize", False)),
-    }
-    rows = normalize_flow_steps(d.get("steps") or [], d.get("removed_tasks") or (), legacy)
+    - 普通 CHAINABLE 任务：只取启用的（隐藏聚合 dungeon，缺省任务按 CHAINABLE 补末尾；
+      同一任务允许在流程里出现多次，按存储顺序逐行保留）；
+    - 组队/解散、整理背包、定时：按各自存储位置逐个计入（停用的不计；定时按位置等待，
+      整条链至多一个）；关机不在此输出（固定在链尾，由 _shutdown_on 单独处理）。
+    返回每项为 (kind, name)：kind∈{"task","team","organize","timing"}。"""
     out = []
-    for row in rows:
+    for row in _flow_rows(cfg):
         t = row.get("task")
         if not t or not row.get("enabled", True):
             continue
         if t == ORGANIZE_STEP:
             out.append(("organize", t))
+        elif t == FLOW_TIMING_STEP:
+            out.append(("timing", t))
         elif t in TEAM_STEPS:
             out.append(("team", t))
         elif t in CHAINABLE and t != "dungeon":
@@ -99,52 +122,42 @@ def chain_task_names(cfg):
 
 
 # 流程控制伪步骤（与 daily_flow.FLOW_STEPS/FLOW_TITLES 同义，这里就地定义避免与页面包循环导入）。
-# 定时固定在链开头、关机固定在链结尾；「整理背包」可由用户拖到任意任务之间，摘要按存储位置插入。
+# 定时/整理按存储位置生效；关机固定在链结尾。
 _FLOW_TAGS = (("timing", "⏰定时"), ("organize", "🎒整理背包"), ("shutdown", "🔌关机"))
 
 
 def chain_parts(cfg):
     """起始页执行链文本片段（不含「(共N项)」），镜像引擎实际执行顺序（=弹窗摘要同口径）。
 
-    中段严格按存储 steps 顺序：普通任务 + 可重复的组队/解散/自动整理背包（后两者各显示在被拖到的
-    位置，整条链可出现多个）；定时固定贴链首、关机固定贴链尾（引擎固定语义）。
-    定时不显示固定的「定时」字样，而是带上真正的启动时刻——「⏰HH:MM开始执行」
-    （user 2026-11-01；时刻取引擎读的 tasks.daily.loop.schedule，与弹窗定时行 time 同源）。"""
+    严格按存储 steps 顺序：普通任务 + 可重复的组队/解散/整理背包 + 定时（按拖到的位置，
+    整条链可出现多个）；定时显示为「⏰HH:MM延时执行」（时刻取该 timing 步骤的 time）；
+    关机固定贴链尾（引擎固定语义）。"""
     tags = dict(_FLOW_TAGS)
-    middle = []
+    parts = []
     for kind, name in enabled_chain_entries(cfg):
         if kind == "organize":
-            middle.append(tags["organize"])
+            parts.append(tags["organize"])
+        elif kind == "timing":
+            parts.append(timing_summary_label(_timing_hhmm(cfg) or "10:00"))
         elif kind == "team":
-            middle.append(TEAM_STEP_TITLES.get(name, name))
+            parts.append(TEAM_STEP_TITLES.get(name, name))
         else:
-            middle.append(task_title(name, cfg))
-    flow_on = set(enabled_flow_tags(cfg))
-    parts = []
-    schedule = ((((cfg.get("tasks", {}) or {}).get("daily", {}) or {}).get("loop", {}) or {})
-                .get("schedule", "") or "").strip()
-    if tags["timing"] in flow_on:
-        # 有具体时刻就显示「⏰HH:MM开始执行」；时刻意外为空（理论上开定时必有值）才退回固定标签
-        parts.append(f"⏰{schedule}开始执行" if schedule else tags["timing"])
-    parts += middle
-    if tags["shutdown"] in flow_on:
+            parts.append(task_title(name, cfg))
+    if _shutdown_on(cfg):
         parts.append(tags["shutdown"])
     return parts
 
 
 def enabled_flow_tags(cfg):
-    """当前开启的流程控制标签，按「定时→整理→关机」的固定生效顺序返回。
+    """当前开启的流程控制标签，按「定时→整理→关机」的固定顺序返回。
 
-    直接读引擎实际消费的旧字段（弹窗 _save_steps 与起始页开关都同步到这里）：
-    定时=loop.schedule 非空、关机=loop.shutdown_after、整理=organize_bag.auto_organize。
-    这样无论从起始页开关还是流程弹窗切换，摘要都反映真实生效状态。"""
-    tasks = cfg.get("tasks", {}) or {}
-    d = tasks.get("daily", {}) or {}
-    loop = d.get("loop", {}) or {}
+    以统一规整后的 steps 为准（兼容旧 loop.schedule / organize_bag.auto_organize / shutdown_after
+    迁移口径），这样无论从流程弹窗还是旧配置，摘要都反映真实生效状态。"""
+    rows = _flow_rows(cfg)
     on = {
-        "timing": bool(loop.get("schedule", "")),
-        "organize": bool((tasks.get("organize_bag", {}) or {}).get("auto_organize", False)),
-        "shutdown": bool(loop.get("shutdown_after", False)),
+        "timing": any(r.get("task") == FLOW_TIMING_STEP and r.get("enabled") for r in rows),
+        "organize": any(r.get("task") == ORGANIZE_STEP and r.get("enabled") for r in rows),
+        "shutdown": any(r.get("task") == FLOW_SHUTDOWN_STEP and r.get("enabled") for r in rows),
     }
     return [tag for key, tag in _FLOW_TAGS if on[key]]
 
@@ -242,8 +255,10 @@ def _organize_node_state(cfg):
 def node_calib_state(kind, name, cfg):
     """链上单个节点 → NODE_RED / NODE_YELLOW / NODE_GREEN / NODE_NEUTRAL。
 
-    kind 与 enabled_chain_entries 的输出对齐：task/team/organize；定时/关机由调用方按中性处理。"""
+    kind 与 enabled_chain_entries 的输出对齐：task/team/organize/timing；关机由调用方按中性处理。"""
     try:
+        if kind == "timing":
+            return NODE_NEUTRAL
         if kind == "team":
             return _team_node_state(name, cfg)
         if kind == "organize":
@@ -396,7 +411,8 @@ class DailyRunCard(ctk.CTkFrame):
 
         执行链节点由 enabled_chain_entries 统一生成（镜像引擎执行序）：普通任务/副本/抓鬼按
         node_calib_state 着红/黄/绿，组队/解散/整理背包各查各自标定，定时/关机无标定概念走中性色；
-        「->」分隔符与「(共N项)」用次要色。「共N项」= 真实执行步骤总数，与弹窗行前最大序号同口径。"""
+        定时按存储位置出现在链中，关机固定链尾。「->」分隔符与「(共N项)」用次要色。
+        「共N项」= 真实执行步骤总数，与弹窗行前最大序号同口径。"""
         cfg = self.app.cfg
         entries = enabled_chain_entries(cfg)
         total = self._chain_total(cfg)
@@ -406,21 +422,12 @@ class DailyRunCard(ctk.CTkFrame):
         if not entries and total <= 0:
             tb._textbox.insert("end", "（无，开始日常只会空转）", "node_neutral")
         else:
-            # 定时固定链首、关机固定链尾（无标定概念 → 中性色）；口径与旧 chain_parts 完全一致，
-            # 中段 entries 才按各自标定三态着色。这样显示节点数与「共N项」始终对得上。
-            schedule = ((((cfg.get("tasks", {}) or {}).get("daily", {}) or {}).get("loop", {}) or {})
-                        .get("schedule", "") or "").strip()
-            flow_on = set(enabled_flow_tags(cfg))
-            timing_tag = dict(_FLOW_TAGS)["timing"]
-            shutdown_tag = dict(_FLOW_TAGS)["shutdown"]
             seg = []        # (文本, tag)
-            if timing_tag in flow_on:
-                seg.append((f"⏰{schedule}开始执行" if schedule else timing_tag, "node_neutral"))
             for kind, name in entries:
                 seg.append((self._entry_label(kind, name, cfg),
                             _NODE_TAG[node_calib_state(kind, name, cfg)]))
-            if shutdown_tag in flow_on:
-                seg.append((shutdown_tag, "node_neutral"))
+            if _shutdown_on(cfg):
+                seg.append((dict(_FLOW_TAGS)["shutdown"], "node_neutral"))
             for idx, (text, tag) in enumerate(seg):
                 if idx:
                     tb._textbox.insert("end", " -> ", "sep")
@@ -431,7 +438,7 @@ class DailyRunCard(ctk.CTkFrame):
         self._fit_chain_height()
 
         names = chain_task_names(cfg)
-        not_ready = [task_title(n, cfg) for n in names if not self._ready_bool(n)]
+        not_ready = list(dict.fromkeys(task_title(n, cfg) for n in names if not self._ready_bool(n)))
         if not names:
             self.lbl_ready.configure(text="")
         elif not_ready:
@@ -452,7 +459,9 @@ class DailyRunCard(ctk.CTkFrame):
         return True
 
     def _entry_label(self, kind, name, cfg):
-        """单个链节点的显示文案（与旧 chain_parts 中段口径一致）。"""
+        """单个链节点的显示文案（与 chain_parts 同口径）。"""
+        if kind == "timing":
+            return timing_summary_label(_timing_hhmm(cfg) or "10:00")
         if kind == "organize":
             return dict(_FLOW_TAGS)["organize"]
         if kind == "team":
@@ -460,7 +469,7 @@ class DailyRunCard(ctk.CTkFrame):
         return task_title(name, cfg)
 
     def _chain_total(self, cfg):
-        """「共N项」口径 = chain_parts 长度（含贴链首/链尾的定时、关机），与旧实现 len(parts) 一致。"""
+        """「共N项」口径 = chain_parts 长度（含定时/关机），与弹窗行前最大序号同口径。"""
         return len(chain_parts(cfg))
 
     def _fit_chain_height(self):
@@ -610,8 +619,6 @@ class DailyRunCard(ctk.CTkFrame):
             return
         if txt == getattr(page, "RUN_LABEL", self.RUN_LABEL):
             sig = (self.RUN_LABEL, "accent")
-        elif txt.startswith("等待到"):
-            sig = (txt, "warn")
         else:
             sig = (txt, "danger")
         if sig == self._run_sig:
@@ -619,8 +626,6 @@ class DailyRunCard(ctk.CTkFrame):
         self._run_sig = sig
         if sig[1] == "accent":
             self.btn_run.configure(text=self.RUN_LABEL, fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, state="normal")
-        elif sig[1] == "warn":
-            self.btn_run.configure(text=txt, fg_color=T.WARN, hover_color=T.WARN_HOVER, state="normal")
         else:
             self.btn_run.configure(text=txt, fg_color=T.DANGER, hover_color=T.DANGER_HOVER, state="normal")
 

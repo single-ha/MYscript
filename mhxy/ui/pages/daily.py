@@ -2,9 +2,9 @@
 """日常页：纯只读的「日常任务清单」。
 
 定位（用户拍板）：本页**不再管理日常流程**——没有开始/停止按钮、没有时间上限/关机/定时/
-自动整理/已组队等设置开关、没有勾选、整组开关、拖拽排序、执行序号与执行链摘要。
+整理背包/已组队等设置开关、没有勾选、整组开关、拖拽排序、执行序号与执行链摘要。
 这些分别在：
-  · 整条龙怎么跑（开始日常、时间上限、跑完关机、定时、自动整理、已组队、跑完解散…）
+  · 整条龙怎么跑（开始日常、时间上限、跑完关机、定时、整理背包、已组队、跑完解散…）
         → 起始页「🐉 日常任务」卡（ui/daily_card.py 的 DailyRunCard）；
   · 流程怎么编排（哪些任务进流程、组队/解散、定时/整理/关机伪步骤、拖拽排序、增删改）
         → 起始页「🐉 日常任务」卡右上角「修改」打开的「日常流程控制」二级弹窗
@@ -23,7 +23,7 @@
 本页只读清单只列 5 个副本子任务（点哪个刷哪个）；要编排「聚合刷副本」那一步去
 起始页「修改」打开的「日常流程控制」弹窗（引擎仍认 dungeon 聚合步，本页不展示、不提供勾选）。
 
-整条龙的 runner/定时等待/急停服务仍由本页单例在后台承载（起始页日常卡转调它），只是本页
+整条龙的 runner/急停服务仍由本页单例在后台承载（起始页日常卡转调它），只是本页
 不再画出任何可见的运行控件；被起始页日常卡用来镜像按钮文字的 ``btn_run`` 换成一个无 UI 的
 ``_RunButtonState``（``cget("text")`` / ``configure(...)`` 同形），daily_card 零改动。
 独立页面类，由 App 统一导入（App.PAGE_CLASSES）。"""
@@ -31,7 +31,6 @@
 import copy
 
 import customtkinter as ctk
-from datetime import datetime, timedelta
 
 from .. import theme as T
 from ...core import config as cfg_mod
@@ -109,7 +108,7 @@ class DailyPage(ctk.CTkFrame):
         "activity_reward": "活跃度", "zhuagui": "抓鬼", "guaguale": "刮刮乐",
         "dt_60_xiashi": "60侠士", "dt_70_xiashi": "70侠士",
         "dt_60_common1": "60普通1", "dt_60_common2": "60普通2", "dt_70_common": "70普通",
-        # 流程伪步骤：链中走到「自动整理背包」步时引擎把来源置为 ORGANIZE_STEP
+        # 流程伪步骤：链中走到「整理背包」步时引擎把来源置为 ORGANIZE_STEP
         "organize": "整理",
     }
 
@@ -136,7 +135,6 @@ class DailyPage(ctk.CTkFrame):
         # —— 整条龙 runner 服务（无可见控件；起始页日常卡转调）——
         self.runner = None
         self.btn_run = _RunButtonState(self.RUN_LABEL)
-        self._wait_until = None      # 定时延迟执行：晚于该时刻才真正启动（None=不在等待）
         # —— 单跑 ——
         self.single_runner = None     # 「单跑」专用 runner（与整条龙互斥，由全局唯一运行锁把关）
         self._single_name = None      # 正在单跑的任务名
@@ -555,28 +553,7 @@ class DailyPage(ctk.CTkFrame):
         self._grid_all()
 
     # ------------------------------------------------------------------
-    # 定时延迟（整条龙 runner 服务；本页无可见控件，起始页日常卡转调）
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _sched_wait_target(sched, now):
-        """把定时串 "HH:MM" 换算成「下一次该时刻 datetime」：今天该时刻还没到就用今天的；
-        已过（含恰好到点）顺延到明天该时刻。非法/空=不等待(None)。"""
-        if not sched or ":" not in sched:
-            return None
-        try:
-            hh, mm = sched.split(":")
-            hh, mm = int(hh), int(mm)
-        except (ValueError, TypeError):
-            return None
-        if not (0 <= hh <= 23 and 0 <= mm <= 59):
-            return None
-        target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if target <= now:
-            target += timedelta(days=1)
-        return target
-
-    # ------------------------------------------------------------------
-    # 整条龙运行控制（runner 服务；UI 在起始页日常卡，save=False 由该卡先自行落盘设置）
+    # 整条龙运行控制（runner 服务；UI 在起始页日常卡，定时已作为流程步骤在引擎内等待）
     # ------------------------------------------------------------------
     def _toggle_run(self, save=True):
         """开始/停止整条日常。save=False：调用方（起始页日常卡）已在点击瞬间自行落盘设置，
@@ -588,28 +565,12 @@ class DailyPage(ctk.CTkFrame):
             self._log_line("正在停止…", "warn")
             self.btn_run.configure(text="停止中…", state="disabled")
             return
-        if self._wait_until is not None:
-            # 正在等待定时 → 再点一次=取消
-            self._wait_until = None
-            self.btn_run.configure(text=self.RUN_LABEL, fg_color=T.ACCENT,
-                                   hover_color=T.ACCENT_HOVER, state="normal")
-            self._log_line("已取消定时等待，本次不执行。", "warn")
-            return
-        # 正常启动路径：先看有没有设置定时延迟执行（设置只由起始页日常卡落盘，本页不写）
+        # 定时延后执行已改为流程里的 timing 步骤：引擎走到该步才等待，这里直接启动 runner。
         self.app.cfg = cfg_mod.load_config()
-        tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
-        sched = (tc.get("loop", {}) or {}).get("schedule", "") or ""
-        target = self._sched_wait_target(sched, datetime.now())
-        if target is not None:
-            self._wait_until = target
-            self.btn_run.configure(text=f"等待到 {target:%m-%d %H:%M}…（再点取消）",
-                                   fg_color=T.WARN, hover_color=T.WARN_HOVER, state="normal")
-            self._log_line(f"已设定时延迟执行：将等到 {target:%Y-%m-%d %H:%M} 才开始（再点一次按钮可取消）。", "warn")
-            return
         self._start_runner()
 
     def _start_runner(self):
-        """真正启动日常 runner（供：立即执行 / 定时到点执行）。
+        """真正启动日常 runner。
         异步：preflight 的窗口枚举放后台线程，结论回主线程，避免冻住 UI。"""
         if getattr(self, "_starting", False):
             return
@@ -641,12 +602,9 @@ class DailyPage(ctk.CTkFrame):
     # 单跑单个任务：daily 引擎 + 内存覆盖 steps（不落盘、不动流程）
     # ------------------------------------------------------------------
     def _single_blocked(self):
-        """整条龙在跑 / 定时等待中 → 单跑不可启动。返回 True=被挡（并已提示）。"""
+        """整条龙在跑中 → 单跑不可启动。返回 True=被挡（并已提示）。"""
         if self.runner and self.runner.is_running():
             self._log_line("整条日常正在跑，请先在起始页「日常任务」卡「停止」后再「单跑」单独任务。", "warn")
-            return True
-        if self._wait_until is not None:
-            self._log_line("定时延后执行等待中，请先取消定时再「单跑」。", "warn")
             return True
         return False
 
@@ -660,7 +618,7 @@ class DailyPage(ctk.CTkFrame):
         """单跑用运行配置：只改内存深拷贝，绝不触盘。steps=只含这一个任务（整步语义；
         5 个副本子任务=只含该子任务名，引擎据此只集体刷那一本）。
         同时忽略整链设置：单跑只按这个任务自己的流程走——不套整体时间上限、绝不跑完关机、
-        不做定时等待、不按「跑完解散」收尾解散、不触发「自动整理背包」；「已组队」是当前会话的
+        不做定时等待、不按「跑完解散」收尾解散、不触发整理背包步骤/自动整理；「已组队」是当前会话的
         组队条件、属于共享组队设置，不动。抓鬼单跑额外用日常页的「单跑轮数」single_rounds 在内存
         顶替 max_rounds（只影响这一趟单跑，不改整链抓鬼轮数）。"""
         run_cfg = copy.deepcopy(cfg)
@@ -763,13 +721,6 @@ class DailyPage(ctk.CTkFrame):
         if label:
             self._log_line(f"───── 单跑「{label}」已结束 ─────", "hit")
 
-    def stop_pending(self):
-        """急停/全局停止钩子：取消正在进行的定时等待（尚未启动的任务也要能停）。"""
-        if self._wait_until is not None:
-            self._wait_until = None
-            self.btn_run.configure(text=self.RUN_LABEL, fg_color=T.ACCENT,
-                                   hover_color=T.ACCENT_HOVER, state="normal")
-
     # ---- 日志（由 App._tick 驱动）----
     def pump(self):
         if self.runner:
@@ -780,12 +731,6 @@ class DailyPage(ctk.CTkFrame):
             if (not self.runner.is_running() and not self.runner.is_starting()
                     and self.btn_run.cget("text") != self.RUN_LABEL):
                 self._on_runner_finished()
-        elif self._wait_until is not None:
-            # 定时等待中：到点才启动
-            if datetime.now() >= self._wait_until:
-                self._wait_until = None
-                self._log_line("⏰ 定时时刻到，开始日常…", "warn")
-                self._start_runner()
         if self.single_runner:
             tag = self._single_tag or getattr(self, "LOG_SOURCE", None)
             for level, msg, _src in self.single_runner.drain_logs():

@@ -39,6 +39,7 @@
 
 import subprocess
 import time
+from datetime import datetime, timedelta
 
 from .base import (Task, register, get_task, dungeon_display_names,
                    enter_target_for)
@@ -68,26 +69,40 @@ TEAM_STEP_TITLES = {TEAM_FORM_STEP: "组队", TEAM_DISBAND_STEP: "解散队伍"}
 
 # 「整理背包」也是 steps 里的一个可拖拽、可重复的伪步骤（user 2026-11-01 拍板）：
 # 引擎走到该步才在【每个号】上就地整理一次（不汇合、不做集体屏障）；整条流程里可放多个。
-# 与自动整理旧开关 tasks.organize_bag.auto_organize 的关系：steps 里出现本步=「按位置执行」，
-# 不再在任务交接点自动触发；旧 config（steps 里没有本步）仍由交接点自动整理，行为零回归。
+# 与旧版「自动整理背包」(tasks.organize_bag.auto_organize) 的区别：
+#   · 流程里的「整理背包」步骤（ORGANIZE_STEP）：不检测背包满，走到就整理；
+#   · 旧版交接点「自动整理背包」：检测背包满图标，满了才整理（仅旧 config 走任务交接点，行为零回归）。
 ORGANIZE_STEP = "organize"
-ORGANIZE_STEP_TITLE = "自动整理背包"
-# 整条链里允许重复出现的伪步骤（组队/解散/整理）：去重、缺行补齐都不作用于它们。
+ORGANIZE_STEP_TITLE = "整理背包"
+# 流程控制里原生可重复的伪步骤（组队/解散/整理背包）：缺行补齐等不作用于它们。
+# （普通 CHAINABLE 任务现在也允许重复出现在 steps 里，由 normalize_flow_steps / _enabled_steps 逐行保留。）
 REPEATABLE_STEPS = TEAM_STEPS + [ORGANIZE_STEP]
 
-# 定时/关机：整条链各至多一个（单例），由引擎固定在链首/链尾生效；整理背包可重复。
+# 定时/关机：整条链各至多一个（单例）；整理背包可重复。
+# 「定时」是链中的一个普通位置的步骤：各号走到它时汇合、等到设定时刻再一起继续；
+# 「关机」不是 steps 里的执行步骤，固定由 _maybe_shutdown 在整条链跑完后处理。
 FLOW_TIMING_STEP = "timing"
+FLOW_TIMING_TITLE = "定时延后执行"
 FLOW_SHUTDOWN_STEP = "shutdown"
 FLOW_SINGLE_STEPS = [FLOW_TIMING_STEP, FLOW_SHUTDOWN_STEP]
 FLOW_STEPS = FLOW_SINGLE_STEPS + [ORGANIZE_STEP]
+
+
+def timing_summary_label(hhmm):
+    """定时步骤在流程摘要/执行链里的统一文案（弹窗与起始页日常卡同源）。"""
+    return f"⏰{normalize_hhmm(hhmm)}延时执行"
+
 
 # 「日常流程控制」弹窗保存链时打的显式标记（tasks.daily.flow_ordered=True，user 2026-11-01）：
 # 用户的诉求是「引擎严格按 UI 上设置的流程顺序执行」，故只要这条链是弹窗存过的，**哪怕里面
 # 一个伪步骤都没有（纯普通任务）**，引擎也按 steps 存储绝对顺序跑，绝不再按多人/单人分区重排。
 # 没经弹窗保存过的旧 config 没有此标记，维持「多人组在前」的按区拼段（行为零回归）。
 FLOW_ORDERED_KEY = "flow_ordered"
+# 一次性迁移标记：旧版 timing 固定链首预等待，首次加载旧配置时把已有 timing 行挪到最前并置此标记；
+# 之后 timing 完全按 steps 存储位置生效。不要放进 DEFAULT_CONFIG（否则旧配置永远检测不到）。
+FLOW_TIMING_INLINE_KEY = "flow_timing_inline"
 
-COLLECTIVE_BARRIER = MULTI_BARRIER + TEAM_STEPS
+COLLECTIVE_BARRIER = MULTI_BARRIER + TEAM_STEPS + [FLOW_TIMING_STEP]
 CHAINABLE = CHAINABLE_SINGLE + MULTI_BARRIER
 GROUP_OF = {n: "single" for n in CHAINABLE_SINGLE}
 GROUP_OF.update({n: "multi" for n in MULTI_BARRIER})
@@ -140,16 +155,17 @@ def normalize_flow_steps(stored, removed=(), legacy=None):
     真实执行序三处【唯一来源】，避免再各写一套导致显示与实跑不一致）。
 
     · task="" 空白占位原样保留；
-    · CHAINABLE 普通任务（排除已废弃的聚合 dungeon）去重、尊重存储的 enabled
-      （行开关=启用/停用，停用的行保留在流程里、引擎跳过），removed 里明确移除的不补，
+    · CHAINABLE 普通任务（排除已废弃的聚合 dungeon）按存储位置【逐行保留，允许同一任务出现多次】，
+      尊重存储的 enabled（行开关=启用/停用，停用的行保留在流程里、引擎跳过），removed 里明确移除的不补，
       其余缺省任务按 CHAINABLE 顺序补到末尾（默认启用）；
     · TEAM_STEPS（组队/解散）与「整理背包」(organize) 是【可重复】伪步骤：按存储位置原样
       保留任意多个、不去重、不参与缺行补齐；
     · 定时/关机是【单例】伪步骤：整条链各至多一个、按存储位置保留、不去重补齐；
       「定时」额外保留/补齐 time=HH:MM（缺失取旧 loop.schedule，再缺省 10:00）；
+      「定时」按存储位置执行（走到该步等到设定时刻再继续）；「关机」引擎固定在链尾处理。
     · 旧 config 的 steps 里还没有流程伪步骤时，按旧开关字段 legacy 迁移一次
-      （开着的默认开启，timing 带上旧 schedule 时刻）；organize 仅在链中一个都没有时迁移，
-      用户已移出（进 removed）不补。
+      （开着的默认开启，timing 带上旧 schedule 时刻并插到链首以保留旧版「启动前等待」语义）；
+      organize 仅在链中一个都没有时迁移，用户已移出（进 removed）不补。
 
     返回行列表：每行 {"task": str, "enabled": bool}，定时行额外带 "time"。
     legacy 形如 {"timing": "20:00", "shutdown": bool, "organize": bool}。"""
@@ -183,9 +199,9 @@ def normalize_flow_steps(stored, removed=(), legacy=None):
             out.append(entry)
             seen.add(task)
             continue
-        if task in CHAINABLE and task != "dungeon" and task not in seen:
-            # 任务行开关=启用/停用：尊重存储的 enabled（缺省 True）。停用的行保留在流程里
-            # （引擎按 enabled=False 跳过、不补回），可用开关再开；✕ 才彻底移除。
+        if task in CHAINABLE and task != "dungeon":
+            # 任务行开关=启用/停用：尊重存储的 enabled（缺省 True）。同一任务允许在流程里
+            # 出现多次（用户可反复添加），逐行保留不去重；停用的行保留在流程里（引擎跳过）。
             out.append({"task": task, "enabled": bool(s.get("enabled", True))})
             seen.add(task)
     for task in CHAINABLE:
@@ -208,7 +224,9 @@ def normalize_flow_steps(stored, removed=(), legacy=None):
         entry = {"task": task, "enabled": True}
         if task == FLOW_TIMING_STEP:
             entry["time"] = normalize_hhmm(legacy.get(task))
-        out.append(entry)
+            out.insert(0, entry)         # 旧版固定链首预等待：迁移时插入链首保留老行为
+        else:
+            out.append(entry)
         seen.add(task)
     return out
 
@@ -278,7 +296,7 @@ class DailyTask(Task):
         barriers = [n for n in steps if n in COLLECTIVE_BARRIER]
         if barriers:
             ctx.log("集体步=汇合屏障：" + "、".join(self._title_of(n, ctx) for n in barriers)
-                    + " —— 各号走到它就汇合等待，组队/多人任务/解散由主流程集体执行后一起放行。")
+                    + " —— 各号走到它就汇合等待，组队/多人任务/解散/定时由主流程集体执行后一起放行。")
         if multi:
             ctx.log("各号独立推进单人任务链，谁先跑完谁先进下一个，互不等待。")
         seq_steps = [n for n in steps if getattr(get_task(n), "CHAIN_SEQUENTIAL", False)]
@@ -302,22 +320,32 @@ class DailyTask(Task):
             parked = [c for c in alive if self._at_barrier(c, steps)]
             if parked and len(parked) == len(alive):
                 cur = steps[parked[0]["idx"]]
-                if cur in TEAM_STEPS:
+                if cur == FLOW_TIMING_STEP:
+                    # 定时退后执行：各号汇合到这一步后一起等到设定时刻，再一起继续后续步骤。
+                    self._run_timing_step(ctx)
+                elif cur in TEAM_STEPS:
                     self._run_team_step(ctx, cur)
                 else:
                     self._run_collective(ctx, cur)
-                    # —— 多人组最后一个多人步跑完 → 其后若接单人任务：必须先解散（单人步=每窗口
-                    # 独立链，残留队伍会干扰视角/点名，强制解散、无视开关）；但链中若已显式放了
-                    # 「解散队伍」步骤（在单人步之前），就交给该步骤、这里不再自动解散，避免重复。
-                    # 整条链到此为止（无后续步骤）时，才按旧 auto_disband 开关决定是否收尾解散
-                    # （兼容旧日常页；同样尊重显式解散步骤，避免解散两次）。
-                    rest = steps[parked[0]["idx"] + 1:]
-                    explicit_disband = TEAM_DISBAND_STEP in rest
-                    if rest:
-                        if (not any(s in MULTI_BARRIER for s in rest)
-                                and not explicit_disband):
+                    # —— 多人组跑完 → 后续若是单人任务：必须先解散（单人步=每窗口
+                    # 独立链，残留队伍会干扰视角/点名，强制解散、无视开关）；下一个动作仍是
+                    # 多人任务/组队步骤 → 保留队伍复用（不重复组队）；下一个动作是显式
+                    # 「解散队伍」→ 交给该步骤，这里不再自动解散，避免重复。同一任务可在
+                    # 流程里出现多次（如 抓鬼→宝图→抓鬼）：中间夹单人步时解散后，后面
+                    # 再遇到多人步会按 _team_ready=False 重新组队。
+                    # 定时步骤不改变「后面有没有单人任务」的判断（旧版它在链首，不在多人步之后）。
+                    rest = [s for s in steps[parked[0]["idx"] + 1:] if s != FLOW_TIMING_STEP]
+                    next_action = next((s for s in rest
+                                        if s in CHAINABLE or s in TEAM_STEPS), None)
+                    explicit_disband = (next_action == TEAM_DISBAND_STEP)
+                    if next_action is not None and not explicit_disband:
+                        if next_action not in MULTI_BARRIER and next_action != TEAM_FORM_STEP:
                             self._disband_after_multi(ctx, wctxs, has_single=True)
-                    elif bool(ctx.task_cfg("teaming").get("auto_disband", False))                             and not explicit_disband:
+                    elif rest and not explicit_disband:
+                        # 后面只剩整理背包等非任务步骤（旧口径：仍有后续步骤 → 转单人前强制解散）
+                        self._disband_after_multi(ctx, wctxs, has_single=True)
+                    elif (not rest and not explicit_disband
+                          and bool(ctx.task_cfg("teaming").get("auto_disband", False))):
                         self._disband_after_multi(ctx, wctxs, has_single=False)
                 for c in parked:
                     self._advance(c, steps)
@@ -326,7 +354,10 @@ class DailyTask(Task):
             for c in parked:
                 if not c["park_logged"]:
                     barrier_title = self._title_of(steps[c["idx"]], ctx)
-                    c["wctx"].log(f"已完成前面的任务，等其它号汇合到「{barrier_title}」一起跑…")
+                    if steps[c["idx"]] == FLOW_TIMING_STEP:
+                        c["wctx"].log(f"已完成前面的任务，等其它号汇合到「{barrier_title}」一起等待…")
+                    else:
+                        c["wctx"].log(f"已完成前面的任务，等其它号汇合到「{barrier_title}」一起跑…")
                     c["park_logged"] = True
 
             # —— 推进各「未停靠、未完成」窗口的独立链一段 ——
@@ -388,13 +419,27 @@ class DailyTask(Task):
     # ------------------------------------------------------------------
     @staticmethod
     def _new_chain(wctx):
-        """每窗口一条独立链记录。idx=当前在 steps 的位置；sub_rec/sub_step=当前子任务的状态机与单步函数。
+        """每窗口一条独立链记录。idx=当前在 steps 的位置；sub_rec/sub_step/sub_task=当前子任务的状态机/单步函数/实例；
         sub_seq=当前子任务是否为「顺序执行」型（CHAIN_SEQUENTIAL，三界奇缘/趣味鉴赏），由 _begin_step 写入。"""
-        return {"wctx": wctx, "idx": 0, "sub_rec": None, "sub_step": None,
+        return {"wctx": wctx, "idx": 0, "sub_rec": None, "sub_step": None, "sub_task": None,
                 "sub_seq": False, "seq_wait_logged": False,
                 "cur_title": None, "done": False,
                 "gone_warned": False, "fg_warned": False, "park_logged": False,
                 "sub_record": False, "rec_name": None}
+
+    def _poll_step_hpmp(self, ctx, c, task, reason):
+        """日常链子任务绕过 Task.run：在任务开始/结束或整理背包边界显式全窗口查红/蓝补充。
+        task 为子任务实例（整理背包边界传 self）；异常只告警、绝不阻断整条链。返回处理命中数。"""
+        if task is None or ctx.should_stop():
+            return 0
+        try:
+            return task._poll_hpmp_all_windows(c["wctx"], reason=reason, force=True)
+        except Exception as e:
+            try:
+                c["wctx"].log(f"红/蓝补充检查（{reason}）异常（已忽略）：{e}", level="warn")
+            except Exception:
+                pass
+            return 0
 
     @staticmethod
     def _at_barrier(c, steps):
@@ -428,10 +473,9 @@ class DailyTask(Task):
         仅旧结构链（steps 里没有显式「整理背包」步）走这里；新结构链改为在链中走到
         ORGANIZE_STEP 时按位置执行（见 _run_organize_step）。
 
-        新（user 2026-10-29 拍板）：先把画面带回主界面，再检测「背包满」——否则上一个任务
-        没能回到主界面（如还停在活动列表/鉴赏界面），可能在错误界面下误检背包满，诊断截图
-        也会截到活动界面而不是真正的背包画面。
-        开关 tasks.organize_bag.auto_organize；未标定满图标/没满 → maybe_auto_organize 静默返回。"""
+        新（user 2026-10-29 拍板）：先把画面带回主界面再整理——否则上一个任务没能回到主界面
+        （如还停在活动列表/鉴赏界面），可能在错误界面下整理、诊断/操作都会出问题。
+        开关 tasks.organize_bag.auto_organize；先检测「背包满图标」，满了才整理，没满跳过。"""
         wctx = c["wctx"]
         try:
             # 交接处先保证回到主界面，避免在活动/战斗/弹窗界面下误检背包满
@@ -444,20 +488,20 @@ class DailyTask(Task):
 
     @staticmethod
     def _run_organize_step(ctx, c):
-        """链中显式「自动整理背包」步（user 2026-11-01 拍板）：每个号走到该步就在【本号】
+        """链中显式「整理背包」步（user 2026-11-01 拍板）：每个号走到该步就在【本号】
         上整理一次（不汇合、不是集体屏障，多开时各号随各自进度独立整理）；整条流程可放多个。
 
-        与交接点自动整理不同：这是用户显式排进流程的动作，故无视 auto_organize 旧开关强制执行
-        （force=True），但仍需标定「背包满图标」、背包没满则静默跳过（没东西可整理）。"""
+        与旧版任务交接点「自动整理背包」不同：这是用户显式排进流程的动作，故无视 auto_organize
+        旧开关强制执行（force=True），且不检测背包满，不管满没满都直接整理一次。"""
         wctx = c["wctx"]
         try:
             if not ui_state.is_main_screen(wctx.cfg, wctx.window):
                 wctx.log("整理背包前未在主界面，先按 Esc/右键逐层退回主界面…", level="info")
                 ui_state.back_to_main_screen(wctx.cfg, wctx.window)
-            wctx.log("───── 流程步骤「自动整理背包」：整理本号背包 ─────", level="hit")
+            wctx.log("───── 流程步骤「整理背包」：直接整理本号背包 ─────", level="hit")
             wctx.maybe_auto_organize(force=True)
         except Exception as e:
-            wctx.log(f"「自动整理背包」步骤异常（已忽略，继续）：{e}", level="warn")
+            wctx.log(f"「整理背包」步骤异常（已忽略，继续）：{e}", level="warn")
 
     @staticmethod
     def _end_step(c):
@@ -471,6 +515,7 @@ class DailyTask(Task):
         c["rec_name"] = None
         c["sub_rec"] = None
         c["sub_step"] = None
+        c["sub_task"] = None
         c["sub_seq"] = False
         c["seq_wait_logged"] = False
 
@@ -497,9 +542,12 @@ class DailyTask(Task):
                     return                              # 停靠集体屏障，交回主循环
                 if cur == ORGANIZE_STEP:
                     # 走到「整理背包」步：在当前这个号上就地整理一遍（每号各自执行，不汇合），
-                    # 随后推进到下一步。异常已在内部吞掉，绝不阻断整条链。
+                    # 随后推进到下一步。异常已在内部吞掉，绝不阻断整条链；整理前后显式查红/蓝补充。
                     self.current_log_source = ORGANIZE_STEP
-                    self._run_organize_step(ctx, c)
+                    self._poll_step_hpmp(ctx, c, self, "整理背包前")
+                    if not ctx.should_stop():
+                        self._run_organize_step(ctx, c)
+                    self._poll_step_hpmp(ctx, c, self, "整理背包后")
                     self._advance(c, steps)
                     continue
                 # 任务交接点（上一个任务完成/被跳过 → 开下一个）：仅旧结构链在此自动整理背包。
@@ -510,6 +558,8 @@ class DailyTask(Task):
                 if self._begin_step(ctx, c, cur) != "ready":
                     c["idx"] += 1                       # 跳过该步（未就绪/演练/不支持），接着下一步
                     continue
+                if ctx.should_stop():
+                    return
                 if blocking and not c["sub_seq"]:
                     return                              # 顺序步已做完、后续不是顺序型任务 → 交还轮转
             rec = c["sub_rec"]
@@ -519,11 +569,13 @@ class DailyTask(Task):
             except Exception as e:                      # 单个子任务炸了不该带垮整条链
                 import traceback
                 c["wctx"].log(f"「{c['cur_title']}」运行异常：{e}\n{traceback.format_exc()}，跳过该任务。", level="error")
+                self._poll_step_hpmp(ctx, c, c.get("sub_task"), f"「{c['cur_title']}」异常后")
                 self._end_step(c)
                 c["idx"] += 1
                 continue
             if rec.get("done"):
                 c["wctx"].log(f"───── 「{c['cur_title']}」完成 ─────", level="hit")
+                self._poll_step_hpmp(ctx, c, c.get("sub_task"), f"「{c['cur_title']}」完成后")
                 self._end_step(c)
                 c["idx"] += 1
                 continue                                # 接着在本窗口推进下一步
@@ -558,6 +610,7 @@ class DailyTask(Task):
             return "skip"
         rec, step_fn = task.make_chain_driver(wctx)
         c["sub_rec"], c["sub_step"] = rec, step_fn
+        c["sub_task"] = task
         self._any_real_run = True        # 真正开跑了（非演练）
         # 录屏（record_screen 开）：链任务绕过 task.run()，在这里按任务名 acquire；多窗口做同一
         # 子任务时注册表引用计数去重，只录一路。release 统一在 _end_step（done/异常/跳过都汇聚于此）。
@@ -569,6 +622,8 @@ class DailyTask(Task):
                 wctx.log(f"录屏启动异常（已忽略，继续任务）：{e}", level="warn")
                 c["sub_record"] = False
         wctx.log(f"───── 开始「{title}」 ─────", level="hit")
+        # 链任务绕过 Task.run：在此显式全窗口检查红/蓝补充（任务开始前）
+        self._poll_step_hpmp(ctx, c, task, f"开始「{title}」前")
         return "ready"
 
     def _team_head(self, ctx):
@@ -599,6 +654,55 @@ class DailyTask(Task):
                 team_c["skip_team"] = orig
         if getattr(task, "_team_formed", False):
             self._team_ready = True
+
+    @staticmethod
+    def _timing_wait_target(sched, now):
+        """把定时串 "HH:MM" 换算成「下一次该时刻 datetime」：今天该时刻还没到就用今天的；
+        已过（含恰好到点）顺延到明天该时刻（沿用旧版定时延迟的执行口径）。非法/空=不等待(None)。"""
+        if not sched or ":" not in sched:
+            return None
+        try:
+            hh, mm = sched.split(":")[:2]
+            hh, mm = int(hh), int(mm)
+        except (ValueError, TypeError):
+            return None
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return None
+        target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        return target
+
+    def _timing_time(self, ctx):
+        """当前生效的定时步骤时刻（"HH:MM"）；未启用/无定时步返回空串。走同一套 normalize 口径。"""
+        if ctx.task_cfg(self.name).get("explicit_steps"):
+            return ""
+        for row in self._flow_rows(ctx):
+            if row.get("task") == FLOW_TIMING_STEP and row.get("enabled"):
+                return normalize_hhmm(row.get("time"))
+        return ""
+
+    def _run_timing_step(self, ctx):
+        """链中「定时退后执行」步（集体屏障）：各号汇合到这一步后等到设定时刻再一起继续。
+        期间只用可停止的分片 sleep（不跑 _interruptible_sleep，避免长等待反复触发弹窗/红蓝检查）；
+        停止/急停可打断等待，随后主循环因 should_stop 结束整条链。"""
+        self.current_log_source = None
+        hhmm = self._timing_time(ctx)
+        target = self._timing_wait_target(hhmm, datetime.now())
+        if target is None:
+            ctx.log(f"定时步骤时刻无效（{hhmm!r}），跳过等待。", level="warn")
+            return
+        ctx.log(f"───── 流程步骤「{FLOW_TIMING_TITLE}」：等待到 {target:%m-%d %H:%M} 再继续 ─────",
+                level="hit")
+        while not ctx.should_stop():
+            remaining = (target - datetime.now()).total_seconds()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
+        if ctx.should_stop():
+            ctx.log("定时等待已取消（停止/急停）。", level="warn")
+            return
+        ctx.log("⏰ 已到定时时刻，继续后续流程。", level="warn")
 
     def _run_team_step(self, ctx, step_name):
         """集体动作伪步骤：team_form=一键组队，team_disband=一键解散。
@@ -750,7 +854,11 @@ class DailyTask(Task):
         结束，仅当用户勾了「跑完多人任务后解散队伍」才收尾解散。解散对「本就不在队」的号也安全收尾。
         单开/不足 2 个号直接跳过；失败只记日志，不阻塞整条龙。"""
         self.current_log_source = None   # 解散/收尾类日志回退「日常」标签
-        if ctx.should_stop() or len(wctxs) < 2:
+        if ctx.should_stop():
+            return
+        if len(wctxs) < 2:
+            if has_single:
+                self._team_ready = False    # 转入单人阶段：后面再遇多人步需重新组队
             return
         team_tc = ctx.task_cfg("teaming")
         if not has_single and not team_tc.get("auto_disband", False):
@@ -772,6 +880,7 @@ class DailyTask(Task):
             team = TeamFormation(ctx, assignments, team_tc, dry_run=False)
             ok, reason = team.run_disband()
             if ok:
+                self._team_ready = False
                 ctx.log("队伍已解散，开始单人任务。", level="hit")
             else:
                 ctx.log(f"解散队伍未完成（{reason}），继续后续任务。", level="warn")
@@ -827,6 +936,8 @@ class DailyTask(Task):
             return "刷副本"
         if name == ORGANIZE_STEP:
             return ORGANIZE_STEP_TITLE
+        if name == FLOW_TIMING_STEP:
+            return FLOW_TIMING_TITLE
         if name in TEAM_STEP_TITLES:
             return TEAM_STEP_TITLES[name]
         c = get_task(name)
@@ -869,50 +980,55 @@ class DailyTask(Task):
         sel = cls._selected_dungeon(ctx)
         return sel, (get_task(sel) if sel else None)
 
+    def _flow_rows(self, ctx):
+        """按统一口径规整出当前生效的 steps 行（含旧 loop.schedule / shutdown_after / auto_organize 迁移）。"""
+        tc = ctx.task_cfg(self.name)
+        loop = tc.get("loop", {}) or {}
+        legacy = {
+            FLOW_TIMING_STEP: loop.get("schedule", "") or "",
+            FLOW_SHUTDOWN_STEP: bool(loop.get("shutdown_after", False)),
+            ORGANIZE_STEP: bool(ctx.task_cfg("organize_bag").get("auto_organize", False)),
+        }
+        return normalize_flow_steps(tc.get("steps", []), tc.get("removed_tasks") or (), legacy)
+
     def _enabled_steps(self, ctx):
-        """返回本趟真正会跑的任务名列表，顺序=执行顺序，**与流程控制弹窗、起始页摘要严格同源**
+        """返回本趟真正会跑的任务/步骤名列表，顺序=执行顺序，**与流程控制弹窗、起始页摘要严格同源**
         （都走 normalize_flow_steps），保证「界面上看到的顺序 == 引擎实际跑的顺序」：
         ① 行级 enabled=False 的跳过；task="" 空白占位跳过；被 removed_tasks 明确移出的不补；
         ② 存储 steps 里缺的普通任务按 CHAINABLE 顺序补到末尾（默认启用）；
         ③ 严格按规整后的存储顺序（用户拖成啥就跑成啥，单人/多人可任意穿插），不再按多人/单人
-           分区重排；组队/解散/整理伪步骤按各自存储位置、可重复计入；
+           分区重排；普通任务与组队/解散/整理/定时伪步骤都按各自存储位置逐行保留（允许同一任务
+           出现多次，同一任务放多次就依次跑多次）；
         ④ 聚合「刷副本」步 "dungeon" 一律不跑——流程弹窗早已把副本拆成 5 个独立子任务行
-           （dt_*，各自独立启停），弹窗/起始页摘要也不显示聚合行。
+           （dt_*，各自独立启停），弹窗/起始页摘要也不显示聚合行；
+        ⑤ 「关机」不进链：整条链跑完后由 _maybe_shutdown 按 loop.shutdown_after 固定链尾处理。
         单跑（explicit_steps，内存覆盖只跑这一个任务）不走规整/补齐，原样返回。"""
         tc = ctx.task_cfg(self.name)
         # 单跑：内存覆盖的 steps 就是「只跑这个任务」，**不做规整/缺行补齐**——否则会把其它
         # CHAINABLE 任务全补回来、单跑变成跑整条链（_single_build_cfg 置的标记）。
         if tc.get("explicit_steps"):
-            out, dedup = [], set()
+            out = []
             for step in tc.get("steps", []):
                 if not isinstance(step, dict):
                     continue
                 name = step.get("task")
                 if name in REPEATABLE_STEPS:
                     out.append(name)
-                elif name in CHAINABLE and name not in dedup and step.get("enabled"):
+                elif name in CHAINABLE and step.get("enabled"):
                     out.append(name)
-                    dedup.add(name)
             return out
 
-        legacy = {
-            FLOW_TIMING_STEP: (tc.get("loop", {}) or {}).get("schedule", "") or "",
-            FLOW_SHUTDOWN_STEP: bool((tc.get("loop", {}) or {}).get("shutdown_after", False)),
-            ORGANIZE_STEP: bool(ctx.task_cfg("organize_bag").get("auto_organize", False)),
-        }
-        rows = normalize_flow_steps(tc.get("steps", []), tc.get("removed_tasks") or (), legacy)
-        out, dedup = [], set()
-        for row in rows:
+        out = []
+        for row in self._flow_rows(ctx):
             name = row.get("task")
             if not name or not row.get("enabled", True):
-                continue                       # 空白占位 / 停用行 / 停用的定时·关机（引擎首尾单读 loop）
-            if name in FLOW_SINGLE_STEPS:
-                continue                       # 定时/关机由引擎在链首/链尾按 loop 固定处理，不进链
-            if name in REPEATABLE_STEPS:
-                out.append(name)               # 组队/解散/整理：可重复、不去重
-            elif name in CHAINABLE and name not in dedup:
-                out.append(name)
-                dedup.add(name)
+                continue                       # 空白占位 / 停用行 / 停用的定时·关机（引擎尾读 loop）
+            if name == FLOW_SHUTDOWN_STEP:
+                continue                       # 关机由引擎在整条链跑完后按 loop.shutdown_after 固定处理
+            if name in REPEATABLE_STEPS or name == FLOW_TIMING_STEP:
+                out.append(name)               # 组队/解散/整理/定时：按存储位置，可重复项不去重
+            elif name in CHAINABLE:
+                out.append(name)               # 普通任务同样逐行保留（允许同一任务出现多次）
         return out
 
     def _time_limit(self, ctx):

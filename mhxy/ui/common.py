@@ -104,6 +104,48 @@ def _in_failsafe_corner(cx, cy, corner, margin=3):
     }.get(corner, False)
 
 
+# 甩角急停防误触：要求任务运行期间光标先在角外出现过、再进入角落并保持至少这么久才触发。
+# 原因：鼠标拟人移动的贝塞尔路径在贴边窗口上可能短暂扫过屏幕角落，60ms 轮询单次采到就急停，
+# 会把刚开跑的任务瞬间停掉（日志只剩「0/5」）。正常把鼠标甩到角落并停住仍会触发（只多等 0.25s）。
+FAILSAFE_HOLD_SEC = 0.25
+
+
+class CornerFailsafe:
+    """甩角急停采样器：结合「是否在跑」「光标是否在角落」「时间」判定是否真的触发。
+
+    - 没有任务在跑：清空状态（空闲时光标停角落不算数，任务启动也不会立刻误触）；
+    - 在跑且光标在角外：记「见过角外」，等待计时清零；
+    - 在跑且光标在角落里：必须此前见过角外，并连续保持 hold 秒才返回 True；
+    - 中途离开角落：重新计时。"""
+
+    def __init__(self, hold=FAILSAFE_HOLD_SEC):
+        self.hold = float(hold)
+        self._outside_seen = False
+        self._since = None
+
+    def reset(self):
+        self._outside_seen = False
+        self._since = None
+
+    def update(self, running, in_corner, now):
+        if not running:
+            self.reset()
+            return False
+        if not in_corner:
+            self._outside_seen = True
+            self._since = None
+            return False
+        if not self._outside_seen:
+            return False
+        if self._since is None:
+            self._since = now
+            return False
+        if now - self._since >= self.hold:
+            self.reset()
+            return True
+        return False
+
+
 def _vk_down(vk):
     """该虚拟键当前是否按下（最高位为按下状态）。"""
     try:

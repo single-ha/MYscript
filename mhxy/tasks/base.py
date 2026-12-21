@@ -158,12 +158,23 @@ class Task:
             except Exception as e:
                 ctx.log(f"录屏启动异常（已忽略，继续任务）：{e}", level="warn")
         try:
+            # 显式红/蓝补充检查（所有已选窗口）：放在「确保主界面」之前，
+            # 避免红/蓝不足弹窗被回主界面的 Esc/右键误关；任务正常完成后（未急停）再查一次。
+            self._poll_hpmp_all_windows(ctx, reason="任务开始前", force=True)
             if self.ENSURE_MAIN_ON_START:
                 try:
                     self._ensure_main_screen(ctx)
                 except Exception as e:
                     ctx.log(f"启动前确保主界面异常（已忽略，继续）：{e}", level="warn")
-            return self._run(ctx)
+            try:
+                result = self._run(ctx)
+            finally:
+                if not ctx.should_stop():
+                    try:
+                        self._poll_hpmp_all_windows(ctx, reason="任务完成后", force=True)
+                    except Exception as e:
+                        ctx.log(f"任务结束后红/蓝补充检查异常（已忽略）：{e}", level="warn")
+            return result
         finally:
             if recording:
                 try:
@@ -272,31 +283,41 @@ class Task:
         (mouse or ctx.mouse).click(x, y, speed=speed)
 
     def _wait_activity_ui(self, ctx, threshold, timeout=3.0, rect_region=None):
-        """确认「活动」界面已真正打开：发完 open_activity 快捷键后轮询等共享模板 activity_ui_flag 出现，
-        出现才返回 True，允许调用方开始滚轮翻找活动卡片；超时（或未标定模板）返回 False，
-        由调用方退回原有的固定等待兜底（向后兼容：不标定也能照常跑）。
+        """确认「活动」界面已真正打开：发完 open_activity 快捷键后等共享模板 activity_ui_flag 出现。
+        等待与日志都在本函数内完成，调用方无需再自行等待：
+
+        - 已标定 activity_ui_flag：最多等 timeout*3 秒，识别到打印「活动界面已就绪」即继续；超时打印日志后继续。
+        - 未标定 activity_ui_flag：固定等 timeout 秒后继续，并打印日志。
 
         activity_ui_flag 是「任务配置」页「全局共享标定」卡里的可选共享模板（tasks.shared.templates）：
         选中「活动」界面后独有的画面元素（面板标题/顶栏等），能区分「活动真的弹好了」和「还在主界面/别的面板」。
         之所以要这一步：open_activity 快捷键发出后界面可能有延迟、或被公告弹窗挡着，此时直接开始滚轮翻找
-        就是在空画面上白翻，还可能误点。找不到模板时（未标定）返回 False 让调用方走旧路径。
+        就是在空画面上白翻，还可能误点。
         """
         shared = ((ctx.cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
         tpl_path = ((shared.get("templates") or {}).get(ACTIVITY_UI_TPL_KEY))
         tpl = vision.load_template(tpl_path) if tpl_path else None
+        try:
+            base_sec = float(timeout if timeout is not None else 3.0)
+        except (TypeError, ValueError):
+            base_sec = 3.0
+        base_sec = max(0.1, base_sec)
         if tpl is None:
-            return False  # 未标定 → 退回固定等待
+            ctx.log(f"_wait_activity_ui 未标定,按固定时长({base_sec:g}秒)继续", level="warn")
+            self._interruptible_sleep(ctx, base_sec)
+            return
         region = rect_region
-        deadline = time.time() + max(0.1, timeout)
+        deadline = time.time() + base_sec * 3
         while time.time() < deadline:
             if ctx.should_stop():
-                return False
+                return
             rect = ctx.window.region_to_screen_rect(region) if region else ctx.window.rect()
             scene = ctx.window.grab_screen(rect) if rect is not None else None
             if scene is not None and vision.match(scene, tpl, threshold, template_name=ACTIVITY_UI_TPL_KEY, task_name=self.name, window_rect=rect) is not None:
-                return True
+                ctx.log("活动界面已就绪")
+                return
             self._interruptible_sleep(ctx, self._jitter(0.2, ctx))
-        return False
+        ctx.log(f"已打开活动，等活动界面就绪超时({base_sec * 3:g}秒)继续执行任务", level="warn")
 
     def _click_daily_activity_tab(self, ctx, threshold):
         """点击「日常活动」标签页。未标定/匹配失败静默跳过。"""
@@ -325,9 +346,12 @@ class Task:
         return False  # 超时，静默跳过
 
     def _interruptible_sleep(self, ctx, seconds):
-        """可被停止打断的等待。等待期间顺带跑弹窗守卫（节流，见 _defuse_popup）。"""
+        """可被停止打断的等待。等待期间顺带跑全窗口红/蓝补充显式检查（全局节流）与弹窗守卫（节流）。"""
         end = time.time() + seconds
         while time.time() < end:
+            if ctx.should_stop():
+                return
+            self._poll_hpmp_all_windows(ctx, reason="等待期")
             if ctx.should_stop():
                 return
             if end - time.time() >= 0.25:
@@ -350,7 +374,9 @@ class Task:
         if getattr(self, "POPUP_GUARD_OFF", False):
             return
         # 红/蓝不足「补充」弹窗（确定→购买→关商城→开背包找药双击→关背包）优先处理：它是有序多步流程，
-        # 处理期间直接返回，免得下面的「点×」守卫把补充弹窗/购买窗口当普通公告弹窗关掉。该守卫有独立开关与节流（hpmp_guard）。
+        # 处理期间直接返回，免得下面的「点×」守卫把补充弹窗/购买窗口当普通公告弹窗关掉。
+        # 全窗口显式检查见 _poll_hpmp_all_windows（任务起止/等待期/日常边界/抓鬼脱战）；这里再兜底当前前台窗，
+        # 防止显式检查节流期间普通关窗守卫误点补充弹窗或购买窗口。
         if self._handle_hpmp_purchase(ctx):
             return
         cfg = ctx.cfg or {}
@@ -401,10 +427,217 @@ class Task:
                     level="warn")
 
     # ------------------------------------------------------------------
-    # 红/蓝不足「补充」弹窗：确定 → 购买 → 关商城 → 开背包找红/蓝药双击 → 关背包（全任务等待期共用）
+    # 红/蓝不足「补充」弹窗：确定 → 购买 → 关商城 → 开背包找红/蓝药双击 → 关背包（全任务共用）
     #   user 2026-11-24 改：点「购买」后不再点购买窗里的「使用」，改为关掉商城、开背包在背包列表区
     #   翻找药水图标（hp_potion 红药 / mp_potion 蓝药），各双击一瓶，找不到的那种跳过，最后关背包。
     # ------------------------------------------------------------------
+    def _hpmp_guard_info(self, ctx):
+        """校验红/蓝补充守卫的启用条件并加载所需模板（被动守卫与显式全窗口检查共用）。
+
+        返回 None=未启用/标定不齐（静默跳过）；否则返回 dict:
+          hg, cfg, threshold, stpl, popup_tpl, shop_flag_tpl, gg_next_tpl, buy_tpl,
+          popup_ok, shop_flag_ok。
+        启用条件：hpmp_guard.enabled 开 + buy_button 可加载 + 红/蓝药水至少一个可加载 +
+        hpmp_popup / hpmp_shop_flag 至少一个专属标识可加载（绝不只凭通用按钮触发）。"""
+        cfg = getattr(ctx, "cfg", None) or {}
+        hg = cfg.get("hpmp_guard") or {}
+        if not hg.get("enabled", True):
+            return None
+        shared = (cfg.get("tasks", {}) or {}).get("shared", {}) or {}
+        stpl = shared.get("templates") or {}
+
+        def _load(key):
+            path = stpl.get(key)
+            return vision.load_template(path) if path else None
+
+        buy_tpl = _load(BUY_BUTTON_TPL_KEY)
+        if buy_tpl is None:
+            return None
+        if not any(_load(k) is not None for k in HPMP_POTION_TPL_KEYS):
+            return None
+        popup_tpl = _load(HPMP_POPUP_TPL_KEY)
+        shop_flag_tpl = _load(HPMP_SHOP_FLAG_TPL_KEY)
+        if popup_tpl is None and shop_flag_tpl is None:
+            return None   # 两个红/蓝场景标识都没有 → 无法安全识别，整个守卫静默
+        return {
+            "cfg": cfg,
+            "hg": hg,
+            "threshold": match_threshold(cfg),
+            "stpl": stpl,
+            "popup_tpl": popup_tpl,
+            "shop_flag_tpl": shop_flag_tpl,
+            "gg_next_tpl": _load(GG_NEXT_TPL_KEY),
+            "buy_tpl": buy_tpl,
+            "popup_ok": popup_tpl is not None,
+            "shop_flag_ok": shop_flag_tpl is not None,
+        }
+
+    @staticmethod
+    def _hpmp_scene_hit(scene, rect, info):
+        """只读识别红/蓝补充专属标识；返回 (kind, (screen_x, screen_y, score)) 或 None。
+        kind="popup"=补充提示框 hpmp_popup；"shop"=直接弹出购买界面 hpmp_shop_flag。
+        只看专属标识，绝不看通用 gg_next/buy_button。"""
+        if scene is None or rect is None or not info:
+            return None
+        threshold = info["threshold"]
+        for kind, key in (("popup", "popup_tpl"), ("shop", "shop_flag_tpl")):
+            tpl = info.get(key)
+            if tpl is None:
+                continue
+            hit = vision.match(scene, tpl, threshold)
+            if hit is not None:
+                return kind, (rect[0] + hit[0], rect[1] + hit[1], hit[2])
+        return None
+
+    def _activate_window(self, wctx, tries=2):
+        """把指定上下文对应的窗口切到前台并校验；成功返回 True。"""
+        win = getattr(wctx, "window", None)
+        if win is None:
+            return False
+        for _ in range(max(1, int(tries))):
+            try:
+                if win.is_foreground():
+                    return True
+                if win.activate() and win.is_foreground():
+                    return True
+            except Exception:
+                pass
+            try:
+                if wctx is not None and hasattr(wctx, "should_stop"):
+                    self._hpmp_sleep(wctx, self._jitter(0.2, wctx))
+                else:
+                    time.sleep(0.2)
+            except Exception:
+                pass
+        try:
+            return bool(win.is_foreground())
+        except Exception:
+            return False
+
+    def _activate_for_click(self, wctx, tries=2):
+        """把指定号窗口切到前台并校验（点击前用）；失败返回 False。"""
+        return self._activate_window(wctx, tries=tries)
+
+    def _poll_hpmp_all_windows(self, ctx, wctxs=None, reason="", force=False, restore_focus=True):
+        """显式全窗口红/蓝补充检查（所有任务共用）。
+
+        调用点：任务开始/结束（Task.run 强制）、日常链每窗口子任务开始/结束与整理背包前后、
+        抓鬼脱战后；_interruptible_sleep 等待期按 hpmp_guard.interval_sec 跨任务实例全局节流调用。
+        先只读抓图识别各目标窗口的专属标识（hpmp_popup / hpmp_shop_flag）；命中才把该窗口切到前台，
+        重置单窗节流后复用 _handle_hpmp_purchase 走完整补充流程，结束后恢复原前台窗口（restore_focus）。
+        只读扫描绝不因遮挡而 activate 窗口：被其它窗口遮挡的目标本轮跳过（遮挡画面属于别的窗口，
+        抓来识别会误判；不跳过就得抢焦点，导致多开窗口来回切）。
+        开关/模板不齐、POPUP_GUARD_OFF、_trace_active、正在处理（_hpmp_busy）、停止中一律跳过。
+        返回本次实际处理命中的窗口数。"""
+        if ctx is None or ctx.should_stop():
+            return 0
+        if getattr(self, "_trace_active", False) or getattr(self, "POPUP_GUARD_OFF", False):
+            return 0
+        if getattr(self, "_hpmp_busy", False):
+            return 0
+        info = self._hpmp_guard_info(ctx)
+        if info is None:
+            return 0
+        hg = info["hg"]
+        rt = ctx.runtime if isinstance(getattr(ctx, "runtime", None), dict) else {}
+        now = time.time()
+        if not force:
+            try:
+                interval = max(0.0, float(hg.get("interval_sec", 2.0)))
+            except (TypeError, ValueError):
+                interval = 2.0
+            if now - float(rt.get("_hpmp_all_last_scan", 0.0)) < interval:
+                return 0
+        rt["_hpmp_all_last_scan"] = now
+
+        if wctxs is None:
+            try:
+                wins = ctx.select_windows()
+            except Exception:
+                wins = []
+            if not wins and getattr(ctx, "window", None) is not None:
+                wins = [ctx.window]
+            if not wins:
+                return 0
+            wctxs = []
+            single_main = getattr(ctx, "label", None) is None and len(wins) == 1
+            for i, w in enumerate(wins):
+                if single_main:
+                    # 单开用无前缀子上下文，保留主 ctx 日志风格且不覆盖调用方 ctx.window
+                    wctxs.append(ctx.make_child(w, None))
+                else:
+                    wctxs.append(ctx.make_child(w, f"号{self._window_no(w, i)}"))
+        else:
+            wctxs = list(wctxs)
+
+        # 记录原前台窗口（目标窗口之一）：命中切前台/抓图遮挡激活后恢复
+        restore_ctx = None
+        if restore_focus:
+            for wc in wctxs:
+                try:
+                    win = getattr(wc, "window", None)
+                    if win is not None and win.is_foreground():
+                        restore_ctx = wc
+                        break
+                except Exception:
+                    continue
+
+        handled = 0
+        try:
+            for wc in wctxs:
+                if ctx.should_stop():
+                    break
+                win = getattr(wc, "window", None)
+                if win is None:
+                    continue
+                try:
+                    rect = win.rect()
+                    if rect is None:
+                        continue
+                    # 被别的窗口挡住的本轮直接跳过：既不 activate 抢焦点，也不用遮挡画面去识别
+                    occ = getattr(win, "is_occluded", None)
+                    if occ is not None:
+                        try:
+                            if occ(rect):
+                                continue
+                        except Exception:
+                            pass
+                    scene = win.grab_screen(rect, activate=False)
+                    if scene is None:
+                        continue
+                    hit = self._hpmp_scene_hit(scene, rect, info)
+                except Exception as e:
+                    wc.log(f"红/蓝补充检查（{reason or '显式检查'}）抓图/识别异常（已忽略）：{e}",
+                           level="warn")
+                    continue
+                if hit is None:
+                    continue
+                if ctx.should_stop():
+                    break
+                if not self._activate_for_click(wc):
+                    wc.log(f"红/蓝补充检查（{reason or '显式检查'}）：识别到专属标识，但无法切到前台，跳过本号。",
+                           level="warn")
+                    continue
+                if reason:
+                    wc.log(f"红/蓝补充检查（{reason}）：识别到专属标识 → 切前台处理。", level="info")
+                # 显式命中：清掉本任务单窗节流，确保马上进入完整补充流程
+                self._hpmp_last_scan = 0.0
+                self._hpmp_last_action = 0.0
+                try:
+                    if self._handle_hpmp_purchase(wc):
+                        handled += 1
+                except Exception as e:
+                    wc.log(f"红/蓝补充处理异常（已忽略，继续检查其余号）：{e}", level="warn")
+        finally:
+            if restore_focus and restore_ctx is not None:
+                try:
+                    cur_win = getattr(restore_ctx, "window", None)
+                    if cur_win is not None and not cur_win.is_foreground():
+                        self._activate_for_click(restore_ctx, tries=1)
+                except Exception:
+                    pass
+        return handled
+
     def _hpmp_sleep(self, ctx, seconds):
         """红/蓝补充流程内部用的可中断短睡（不回调守卫，避免递归）。"""
         end = time.time() + seconds
@@ -535,17 +768,19 @@ class Task:
         False=当前没有补充弹窗、也没在处理，交回普通「点×」守卫。
 
         触发与节流独立于 popup_guard（hpmp_guard 块）：开关开 + 公共模板
-        （弹窗标识 hpmp_popup / 确定 gg_next / 购买 buy_button / 红药 hp_potion 或蓝药 mp_potion 至少一个）
-        都标定 + 目标窗口在前台，才会动手；多开绝不在后台号点。必须【先认出弹窗标识 hpmp_popup】才走流程，
-        不能只看「确定」——那是抓鬼每轮结束都会出现的按钮，单凭它会把正常画面误当补充弹窗。
-        认出后串行：确定→购买→关商城→开背包找药水双击→关背包；购买按钮等不到就放弃本次，下次扫描重来。"""
+        （购买 buy_button / 红药 hp_potion 或蓝药 mp_potion 至少一个 / 弹窗标识 hpmp_popup 或直购界面
+        hpmp_shop_flag 至少一个）都标定 + 目标窗口在前台，才会动手；多开绝不在后台号点。
+        必须先认出红/蓝专属标识才走流程，不能只看「确定」——那是抓鬼每轮结束都会出现的按钮，
+        单凭它会把正常画面误当补充弹窗。认出后串行：确定→购买→关商城→开背包找药水双击→关背包；
+        购买按钮等不到就放弃本次，下次扫描重来。显式全窗口检查见 _poll_hpmp_all_windows。"""
         # 重入保护：处理流程内部的短睡不再触发守卫
         if getattr(self, "_hpmp_busy", False):
             return False
-        cfg = ctx.cfg or {}
-        hg = cfg.get("hpmp_guard") or {}
-        if not hg.get("enabled", True):
+        info = self._hpmp_guard_info(ctx)
+        if info is None:
             return False
+        hg = info["hg"]
+        cfg = info["cfg"]
         window = ctx.window
         if window is None or window.rect() is None:
             return False
@@ -559,25 +794,10 @@ class Task:
             return False
 
         from ..ui import ui_state
-        threshold = match_threshold(cfg)
-        # 公共前提：购买按钮 + 红/蓝药水至少一个要标定（药水是最终双击目标）。
-        # 入口标识 hpmp_popup（补充提示框）/ hpmp_shop_flag（直接弹购买界面）至少要一个有效，
-        # 走提示框老形态才额外需要 gg_next「确定」。
-        shared = (cfg.get("tasks", {}) or {}).get("shared", {}) or {}
-        stpl = shared.get("templates") or {}
-
-        def _tpl_ok(k):
-            p = stpl.get(k)
-            return bool(p) and vision.load_template(p) is not None
-        if not _tpl_ok(BUY_BUTTON_TPL_KEY):
-            return False
-        potion_ready = any(_tpl_ok(k) for k in HPMP_POTION_TPL_KEYS)
-        if not potion_ready:
-            return False
-        popup_ok = _tpl_ok(HPMP_POPUP_TPL_KEY)
-        shop_flag_ok = _tpl_ok(HPMP_SHOP_FLAG_TPL_KEY)
-        if not (popup_ok or shop_flag_ok):
-            return False   # 两个红/蓝场景标识都没有 → 无法安全识别，整个守卫静默
+        threshold = info["threshold"]
+        stpl = info["stpl"]
+        popup_ok = info["popup_ok"]
+        shop_flag_ok = info["shop_flag_ok"]
 
         # 分流（user 2026-11-24）：两种红/蓝不足形态都要接。
         #   形态① 先认「补充」提示框标识 hpmp_popup → 点确定(gg_next) 进购买界面；

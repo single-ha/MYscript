@@ -50,11 +50,15 @@
     `MULTI_TPL_KEYS` + `tpl_paths()`。拓印资产不在此，存 `tasks.tuoying`（工具页）。
 13. **日志**：统一走「全局日志面板」（`App.log_line`），新页面不要自建日志框；页面设 `LOG_SOURCE` 转发，
     任务日志带 `current_log_source` 动态来源。除面板外逐行落盘 `logs/日志-YYYYMMDD_HHMMSS.log`。
-14. **日常链**：`tasks.daily.steps` 顺序唯一基准为 `tasks.daily.GROUPS` + 展示顺序；界面/引擎四处同源。
+14. **日常链**：`tasks.daily.steps` 的规整/顺序唯一基准是 `tasks.daily.normalize_flow_steps`
+    （弹窗、起始页摘要、引擎 `_enabled_steps` 同源，严格按存储顺序跑，普通任务/组队/解散/整理背包均可重复出现，
+    定时/关机整条链各至多一个；定时按存储位置在各号走到该步时汇合等到设定时刻再继续，关机固定链尾）。
     新任务行自动补末尾、默认启用（显式禁用的保留）；单跑时 `explicit_steps=True` 不补行。
-    **单跑**只按该任务流程走：不套整链时间/定时，绝不跑完关机，不按「跑完解散」收尾，不触发自动整理。
+    旧配置首次加载由 `core/config.py::_migrate_daily_timing_inline` 把已有 timing 行挪到链首一次性迁移。
+    **单跑**只按该任务流程走：不套整链时间/定时，绝不跑完关机，不按「跑完解散」收尾，不触发整理背包步骤/自动整理。
     **勾选为空 = 刷副本整步不跑**；勾选顺序不决定执行顺序，副本顺序唯一来源 `base.dungeon_display_names()`。
-    自动整理背包只在日常任务交接处触发（`ctx.maybe_auto_organize()`），单个任务执行中不触发。
+    区分：日常流程里的「整理背包」步骤不检测满、走到即直接整理；旧版任务交接点的「自动整理背包」
+    （`auto_organize`）检测到背包满图标（`bag_full_icon`）才整理，单个任务执行中不触发。
 15. **协作**：仅当用户明确说「提交并推送」才 commit/push；不要 `git add -A`，只挑本次相关文件；
     `.opencode/` 不入库。
 
@@ -111,7 +115,7 @@ mhxy/ui/              界面与组件（theme/app/各弹窗/标定对话框/页�
   队伍保留到最后再按「跑完解散」处理。任务单跑时按自身需要正常组队，但不套整链收尾。
 - 日常分区：`CHAINABLE_SINGLE`（每窗独立链）/`MULTI_BARRIER`（集体屏障）；`CHAINS_PER_WINDOW=True` 的任务
   用 `make_chain_driver` 轮转。三界奇缘/趣味鉴赏/刮刮乐设 `CHAIN_SEQUENTIAL=True` 逐号顺序跑。
-  专区/顺序/补行必须同源（`tasks.daily.GROUPS`、`_normalize`、`daily_card.ordered_steps`、`_enabled_steps`）。
+  专区/顺序/补行必须同源（`tasks.daily.GROUPS`、`normalize_flow_steps`、`daily_card.enabled_chain_entries`、`_enabled_steps`）。
 - 宝图、副本、秘境、运镖、抓鬼等玩法细节和状态机只看各文件头部 docstring + `git log`，不在此复述。
   当前通用参数（阈值、超时、滚动步数等）以 `config.py` 为准。
 - 侠士进本：点完「进入」后队长窗等「准备弹窗/拓印弹窗」二选一；**队长窗口没有「准备」按钮，绝不当等待对象**，
@@ -121,8 +125,12 @@ mhxy/ui/              界面与组件（theme/app/各弹窗/标定对话框/页�
 - 刮刮乐：一笔连贯斜蛇形、只刮一遍，到边直接反向，禁止「x 不变只变 y」的竖直段；边缘可随机探出约框宽 1/10；
   实现 `Mouse.scratch_to` + `GuagualeTask._serpentine_points`。
 - 登录游戏：自己起客户端，不在 daily 链；入口只有「日常」页登录区（账号库有序队列，最多 5 个）。
-- 弹窗守卫/红蓝药补充守卫挂在 `Task._interruptible_sleep`：红蓝守卫必须先认出红蓝专属标识
-  （`hpmp_popup`/`hpmp_shop_flag` 至少一个）与药水模板，绝不能只凭通用 `gg_next`/`buy_button` 触发。
+- 红蓝药补充有全任务显式检查 `base._poll_hpmp_all_windows`：任务开始/结束强制、等待期按
+  `hpmp_guard.interval_sec` 跨任务全局节流、日常链每窗口子任务/整理背包边界、抓鬼脱战后；先只读
+  认专属标识 `hpmp_popup`/`hpmp_shop_flag`（至少一个）与药水/购买模板，命中才切前台复用
+  `_handle_hpmp_purchase` 并恢复原前台；绝不能只凭通用 `gg_next`/`buy_button` 触发。
+  被动弹窗守卫仍在 `Task._interruptible_sleep`；`POPUP_GUARD_OFF`（登录/抢关注）与
+  `_trace_active`（拓印临摹）期间两者都挂起。
   拓印自动开关 `tasks.tuoying.enabled` 默认开；上传后轮询「未完成态/拓印标题」决定续描或完成，
   资产未标定转手动兜底，不阻塞就绪。
 - 检查更新仅源码 git 环境可用：fetch 后只在工作区干净且可快进时 `merge --ff-only`；脏工作区/分歧/无 git

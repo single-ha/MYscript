@@ -21,7 +21,7 @@ from ..core import window as win_mod
 from ..core.runner import TaskRunner, set_run_rejected_hook
 from ..core.input import get_cursor
 from .common import (DEFAULT_STOP_HOTKEY, DEFAULT_FAILSAFE, FAILSAFE_CORNERS,
-                     _in_failsafe_corner, _parse_stop_hotkey, _vk_down)
+                     CornerFailsafe, _in_failsafe_corner, _parse_stop_hotkey, _vk_down)
 from .pages import (StartPage, DailyPage, WeeklyPage, ConfigPage, ToolsPage,
                     SettingsPage)
 
@@ -102,6 +102,7 @@ class App(ctk.CTk):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._hotkey_down = False
+        self._corner_failsafe = CornerFailsafe()   # 甩角急停防误触（角外→角落并保持 ≥0.25s）
         # 用户最后操作时刻：预建页面只在「确实空闲」时才跑，避免刚打开就抢占 UI 线程（见 _prebuild_idle）。
         # bind_all 覆盖所有子控件；add="+" 不覆盖控件自身的绑定。只记时间戳，开销可忽略。
         self._last_input = time.monotonic()
@@ -1017,8 +1018,12 @@ class App(ctk.CTk):
                     cx, cy = get_cursor()
                 except Exception:
                     cx, cy = None, None
-                if _in_failsafe_corner(cx, cy, corner) and self._any_running():
+                if self._corner_failsafe.update(self._any_running(),
+                                                _in_failsafe_corner(cx, cy, corner),
+                                                time.monotonic()):
                     self._emergency_stop(f"鼠标甩到{FAILSAFE_CORNERS.get(corner, '角落')}")
+            else:
+                self._corner_failsafe.reset()
             # ② 急停组合键（默认 Ctrl+Alt+F12）：所有修饰键+主键同时按下的瞬间触发一次。
             mods, key_vk = _parse_stop_hotkey(self.cfg.get("hotkey_stop", DEFAULT_STOP_HOTKEY))
             if key_vk is not None:
@@ -1032,9 +1037,19 @@ class App(ctk.CTk):
             self.after(60, self._poll_hotkey)
 
     def _emergency_stop(self, reason=None):
-        """急停：停掉所有页面正在跑的后台任务，弹提示。reason 标明来源（甩角/热键）。"""
+        """急停：停掉所有页面正在跑的后台任务，写日志并弹提示。reason 标明来源（甩角/热键）。"""
         tag = reason or f"[{self.cfg.get('hotkey_stop', DEFAULT_STOP_HOTKEY)}]"
+        try:
+            cx, cy = get_cursor()
+        except Exception:
+            cx, cy = None, None
         n = self.stop_all_tasks()
+        pos = f"光标({cx},{cy})" if cx is not None and cy is not None else "光标未知"
+        try:
+            self.log_line(f"急停触发：{tag}（{pos}），已停止 {n} 个运行中的任务。",
+                          "warn" if n else "info")
+        except Exception:
+            pass
         if n:
             self.toast(f"{tag} 急停：已停止 {n} 个运行中的任务")
         else:

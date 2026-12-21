@@ -60,7 +60,8 @@ CLOCK_TPL_KEY = "clock"
 POPUP_CLOSE_TPL_KEY = "popup_close"
 # 活动界面标志（存 tasks.shared.templates.activity_ui_flag，在「任务配置」页「全局共享标定」里标定，可选）：
 # 「活动」界面打开后独有的画面元素（面板标题/顶栏等）。发完 open_activity 快捷键后先等它出现、
-# 确认界面真的弹好了再开始滚轮翻找活动卡片（见 tasks/base.Task._wait_activity_ui）。不标=沿用固定等待时长。
+# 确认界面真的弹好了再开始滚轮翻找活动卡片（见 tasks/base.Task._wait_activity_ui）。
+# 已标定：最多等 activity_ui_wait_sec*3 秒，识别到即继续；未标定：固定等 activity_ui_wait_sec 秒后继续。
 ACTIVITY_UI_TPL_KEY = "activity_ui_flag"
 # 日常活动标签（存 tasks.shared.templates.daily_activity_tab，在「任务配置」页「全局共享标定」里标定，可选）：
 # 活动界面顶部的「日常活动」标签页。打开活动界面后先点它切到日常列表，再找卡片。不标=直接在当前列表找卡片。
@@ -465,8 +466,10 @@ DEFAULT_CONFIG = {
     # 统一读这一个值，不再各任务各存一份。默认 0.9；改它 = 全局更严/更松。
     "match_threshold": 0.9,
 
-    # ---- 目标窗口选择（基础特性，跨任务共享）----
-    #   所有任务都基于它确定「操作哪个号」：单开=选 1 个窗口，多开=选多个号轮流操作。
+    # ---- 目标窗口选择（基础特性，供其它任务共享）----
+    #   「抢关注」「抢非珍品」不用这里的全局选择：两者各自在任务页「选择窗口：」勾选，仅本次运行内存生效，
+    #   启动时注入运行配置副本，不落盘、不影响此处的全局 targets、也互不影响。
+    #   其余任务基于它确定「操作哪个号」：单开=选 1 个窗口，多开=选多个号轮流操作。
     #   窗口身份用「屏幕位置序号」(左→右，见 window.locate_all 排序)——三个号标题相同、HWND 重启会变，
     #   按摆放位置认号最稳。检测区(listing/scene)留空即「整窗检测」，无需框大区域。
     "targets": {
@@ -507,8 +510,12 @@ DEFAULT_CONFIG = {
         "max_esc": 2               # 同一弹窗 Esc 次数封顶，超限告警一次后放弃（避免死循环）
     },
 
-    # ---- 红/蓝不足补充守卫：任务等待期自动买药+开背包双击用药，支持两种弹窗形态 ----
-    #   挂在 base._interruptible_sleep 的节流守卫里（和弹窗守卫同节拍）。两种红/蓝不足形态（user 2026-11-24）：
+    # ---- 红/蓝不足补充守卫：自动买药+开背包双击用药，支持两种弹窗形态 ----
+    #   被动弹窗守卫挂 base._interruptible_sleep；所有任务另经 base._poll_hpmp_all_windows 显式检查：
+    #   任务开始/结束强制、等待期按 interval_sec 全局节流、日常链每窗口子任务/整理背包边界、抓鬼脱战后。
+    #   显式检查先只读识别各目标窗口的专属标识，命中才切前台复用 _handle_hpmp_purchase 并恢复原前台；
+    #   POPUP_GUARD_OFF（登录/抢关注）与 _trace_active（拓印临摹）期间挂起。
+    #   两种红/蓝不足形态（user 2026-11-24）：
     #     ① 先弹「补充」提示框：认出 hpmp_popup → 点确定(gg_next) → 进购买界面 → 点购买(buy_button)；
     #     ② 直接弹购买界面（无提示框）：认出 hpmp_shop_flag → 跳过确定、直接点购买(buy_button)。
     #   两个标识至少标一个才认得出红/蓝场景，绝不只凭通用 buy_button/gg_next 触发（它们也是抢关注/抓鬼的按钮）。
@@ -594,6 +601,8 @@ DEFAULT_CONFIG = {
     # ---- 各任务独立配置 ----
     "tasks": {
         "sniper": {
+            # 窗口选择不存配置：由「抢关注」页「选择窗口：」勾选框在内存中保存，
+            # 每次启动时快照注入本次运行的 tasks.sniper.targets（不写回配置文件）。
             "loop": {
                 "refresh_interval_sec": 0.2,    # 两轮「进货架查看」之间的间隔（带抖动），别太机械【标准抢货档】
                 "shelf_load_wait_sec": 1.2,     # 等货架加载的「最长」等待（自适应：画面静止即提前结束，这是上限/超时）
@@ -613,9 +622,10 @@ DEFAULT_CONFIG = {
             "watchlist": []              # [{name, template, max_price}]
         },
 
-        # ---- 抢非珍品（单物品、单窗口：在已打开的商品页循环刷新，读价格低于限价就买，买够个数自停）----
+        # ---- 抢非珍品（单物品：在已打开的商品页循环刷新，读价格低于限价就买，买够个数自停）----
         # 与抢关注的区别：不做模板认装备、而是 OCR 读价格数字（core.ocr / RapidOCR）做比价，
         # 有明确完成条件（target_count）。运行前需手动在游戏里打开要抢物品的商品页（不自动进商城）。
+        # 窗口选择同样不存配置：在「抢非珍品」页「选择窗口：」勾选，可多选轮转，仅本次运行内存生效。
         "snipe_nonpremium": {
             "loop": {
                 "refresh_interval_sec": 0.2,    # 两轮刷新之间的间隔（带抖动），与抢关注同档
@@ -1011,8 +1021,9 @@ DEFAULT_CONFIG = {
         #   翻包裹找到用户标定的物品图，按各自动作逐个 使用/丢弃/出售。核心在 core.inventory.InventoryOrganizer。
         #   标定的区域/按钮模板/物品清单都放共享命名空间 tasks.organize_bag，与具体任务解耦。
         "organize_bag": {
-            "auto_organize": False,              # true=「自动整理背包」：只在各任务交接处触发（daily 链任务切换时），
-                                                 #   检测到背包满图标(bag_full_icon)就自动整理一遍；单个任务执行中不触发。
+            "auto_organize": False,              # true=旧版「自动整理背包」（界面：日常流程控制顶部开关）：
+                                                 #   只在任务交接处触发（旧结构链/无整理背包步骤时），检测到背包满图标才整理；
+                                                 #   日常流程里的「整理背包」步骤不检测满、直接整理。
             "loop": {
                 "match_threshold": 0.9,
                 "auto_check_interval_sec": 20,   # 自动整理：同一个号两次「检测背包满」之间的最小间隔(秒)，
@@ -1041,7 +1052,7 @@ DEFAULT_CONFIG = {
                 "stall_sell_button": None,       # 「摆摊出售」按钮
                 "stall_shelf_button": None,      # 摆摊出售的「本服上架」按钮
                 "discard_confirm_button": None,  # 丢弃的「确定」确认按钮
-                "bag_full_icon": None            # 背包满时常驻屏幕上的「满」图标（自动整理靠它判背包满）
+                "bag_full_icon": None            # 背包满时常驻屏幕上的「满」图标（旧版交接点「自动整理背包」靠它判背包满；流程里的「整理背包」步骤不检测）
             },
             "items": []                          # [{name, template, action}]，action ∈ use/discard/shop_sell/stall_sell（兼容旧 sell）
                                                  # 物品图存 templates/ob_<name>.png
@@ -1197,7 +1208,7 @@ DEFAULT_CONFIG = {
                 "time_limit_min": 0,          # 整条龙的时间上限(分钟)安全网，0=不限；正常按各子任务自身条件跑完
                 "shutdown_after": False,      # 跑完关机：整条龙全部跑完（且有实跑任务）后延迟关机
                 "shutdown_delay_sec": 60,     # 关机延迟秒数（留缓冲，可 shutdown -a 取消）
-                "schedule": "",               # 定时延迟执行（"HH:MM"，留空=关闭）：点「开始日常」后先看它——设了才等到该时刻再真正跑；已过则立即跑
+                "schedule": "",               # 定时延后执行旧字段（与 steps 中 timing 行的 time 同步，兼容旧配置迁移；真正位置由 steps 决定）
             }
         }
     }
@@ -1254,9 +1265,13 @@ def load_config():
         save_config(cfg)
     if _migrate_drop_daily_group_enabled(cfg):
         save_config(cfg)
+    if _migrate_daily_timing_inline(cfg):
+        save_config(cfg)
     if _migrate_drop_target_hwnds(cfg):
         save_config(cfg)
     if _migrate_snipe_nonpremium_ocr(cfg):
+        save_config(cfg)
+    if _migrate_drop_ephemeral_window_targets(cfg):
         save_config(cfg)
     if _migrate_teaming_arrow_card_ratio(cfg):
         save_config(cfg)
@@ -1265,6 +1280,45 @@ def load_config():
     if _migrate_drop_treasure_time_limit(cfg):
         save_config(cfg)
     return cfg
+
+
+def _migrate_daily_timing_inline(cfg):
+    """一次性迁移（2026-12-19）：定时延后执行取消「只能放链首」，改为链中步骤按 steps 位置到点等待。
+
+    旧版引擎始终在整条链启动前预等待（与 timing 行在 steps 里被存到哪无关，弹窗也曾把 timing
+    显示在链首）。为避免旧配置（timing 行可能因历史拖拽存在任意位置）升级后突然变成在链中/链尾才
+    等待，首次加载时把已有 timing 行挪到 steps 最前（保留旧版「启动前等待」行为），并打上
+    flow_timing_inline 标记；之后完全按用户拖到的位置执行。
+    返回是否改动（改动由 load_config 存盘）。"""
+    daily = ((cfg.get("tasks") or {}).get("daily") or {})
+    if not isinstance(daily, dict) or daily.get("flow_timing_inline"):
+        return False
+    steps = daily.get("steps")
+    if isinstance(steps, list):
+        timing_rows = [s for s in steps
+                       if isinstance(s, dict) and s.get("task") == "timing"]
+        if timing_rows:
+            rest = [s for s in steps
+                    if not (isinstance(s, dict) and s.get("task") == "timing")]
+            new_steps = timing_rows + rest
+            if new_steps != steps:
+                daily["steps"] = new_steps
+    daily["flow_timing_inline"] = True
+    return True
+
+
+def _migrate_drop_ephemeral_window_targets(cfg):
+    """一次性迁移（2026-12-19）：抢关注 / 抢非珍品的窗口选择改为页面内存勾选、每次运行前临时注入，
+    不再写入配置文件。清掉旧配置里可能残留的 tasks.sniper.targets 与
+    tasks.snipe_nonpremium.targets（含旧 selected_hwnds）。返回是否改动（改动由 load_config 存盘）。"""
+    changed = False
+    tasks = cfg.get("tasks") or {}
+    for name in ("sniper", "snipe_nonpremium"):
+        tc = tasks.get(name)
+        if isinstance(tc, dict) and "targets" in tc:
+            tc.pop("targets", None)
+            changed = True
+    return changed
 
 
 def _migrate_snipe_nonpremium_ocr(cfg):

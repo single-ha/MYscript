@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """抢关注页。独立页面类，由 App 统一导入（App.PAGE_CLASSES）。"""
 
+import copy
+
 from datetime import datetime, timedelta
 
 import customtkinter as ctk
@@ -10,6 +12,7 @@ from ...core import config as cfg_mod
 from ...core.runner import TaskRunner
 from ...tasks import get_task
 from ..common import Card, load_thumb, bind_wraplength, Tooltip
+from ..inline_windows import InlineWindowSelector
 
 
 class SniperPage(ctk.CTkFrame):
@@ -74,9 +77,17 @@ class SniperPage(ctk.CTkFrame):
                       border_width=1, border_color=T.BORDER,
                       command=self.refresh).pack(side="left")
 
-        # 第二行：延迟执行（点「开始」后先等设定时长，到点才真正启动）
+        # 第二行：抢关注专用窗口选择（仅存页面内存，每次运行前勾选；不写配置文件）
+        # 直接在本页用文字复选框勾选检测到的窗口（号1/号2…），不弹对话框、不显示截图。
+        winrow = ctk.CTkFrame(card, fg_color="transparent")
+        winrow.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
+        self.win_selector = InlineWindowSelector(winrow, self.app, self.fonts,
+                                                 on_change=self._on_windows_changed)
+        self.win_selector.pack(side="left")
+
+        # 第三行：延迟执行（点「开始」后先等设定时长，到点才真正启动）
         sch = ctk.CTkFrame(card, fg_color="transparent")
-        sch.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 14))
+        sch.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 14))
         sched_lbl = ctk.CTkLabel(sch, text="延迟执行", font=self.fonts["body"], text_color=T.TEXT)
         sched_lbl.pack(side="left")
         self.var_delay_on = ctk.BooleanVar(value=False)
@@ -129,6 +140,8 @@ class SniperPage(ctk.CTkFrame):
     def refresh(self):
         self.app.cfg = cfg_mod.load_config()
         tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
+        # 抢关注专用窗口选择（页面内存，不落盘）
+        self.win_selector.refresh(force=True)
         # 清单
         self._render_watchlist(tc.get("watchlist", []))
         # 延迟执行（开关/时长取自 tasks.sniper.loop.delay_hours / delay_minutes）
@@ -196,6 +209,29 @@ class SniperPage(ctk.CTkFrame):
             self._log_line(f"已删除监控：{removed.get('name','?')}", "info")
             self._render_watchlist(wl)
 
+    # ---- 抢关注专用窗口勾选（仅页面内存，启动时快照注入本次运行配置，不落盘）----
+    def _on_windows_changed(self, idxs):
+        if not idxs:
+            self._log_line("抢关注窗口选择已清空（运行前请勾选要操作的号）。", "warn")
+            return
+        txt = "、".join(f"号{i + 1}" for i in idxs)
+        self._log_line(f"抢关注窗口已选择：{txt}", "info")
+
+    def _require_selection(self):
+        if self.win_selector.has_selection():
+            return True
+        self._log_line("未选择窗口：请先在「选择窗口：」处勾选要操作的号，再点开始。", "error")
+        return False
+
+    def _targets_snapshot(self):
+        """把页面当前勾选快照成 targets 结构（只注入本次运行配置，不写配置文件）。"""
+        idxs = sorted(self.win_selector.selected_indices())
+        return {
+            "multi": len(idxs) > 1,
+            "single_index": idxs[0] if len(idxs) == 1 else None,
+            "multi_indices": idxs,
+        }
+
     # ------------------------------------------------------------------
     # 运行控制
     # ------------------------------------------------------------------
@@ -213,6 +249,8 @@ class SniperPage(ctk.CTkFrame):
             self.btn_run.configure(text="▶  开始抢关注", fg_color=T.ACCENT,
                                    hover_color=T.ACCENT_HOVER, state="normal")
             self._log_line("已取消延迟等待，本次不执行。", "warn")
+            return
+        if not self._require_selection():
             return
         # 正常启动路径：先把当前开关/时长落盘，再看有没有设置延迟执行
         self._save_delay()
@@ -236,8 +274,16 @@ class SniperPage(ctk.CTkFrame):
         异步：preflight 的窗口枚举放后台线程，结论回主线程，避免冻住整窗。"""
         if getattr(self, "_starting", False):
             return
+        if not self._require_selection():
+            self._on_runner_finished()
+            return
+        # 选择只注入本次运行配置的副本，不改全局 targets、不写配置文件。
+        run_cfg = copy.deepcopy(self.app.cfg)
+        tc = cfg_mod.task_config(run_cfg, self.TASK_NAME)
+        tc["targets"] = self._targets_snapshot()
+        cfg_mod.set_task_config(run_cfg, self.TASK_NAME, tc)
         task_cls = get_task(self.TASK_NAME)
-        self.runner = TaskRunner(task_cls(), self.app.cfg)
+        self.runner = TaskRunner(task_cls(), run_cfg)
         self._starting = True
         self.btn_run.configure(text="启动中…", state="disabled")
 
@@ -345,6 +391,8 @@ class SniperPage(ctk.CTkFrame):
     # ------------------------------------------------------------------
     def pump(self):
         """被 App._tick 周期调用：抽干日志队列、检测运行结束、刷新游戏连接药丸。"""
+        if self.winfo_ismapped():
+            self.win_selector.refresh()
         if self.runner:
             for level, msg, _src in self.runner.drain_logs():
                 self._log_line(msg, level)

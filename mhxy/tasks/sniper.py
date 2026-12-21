@@ -47,6 +47,30 @@ class SniperTask(Task):
         "watchlist": True,
     }
 
+    # ---- 任务专用窗口选择（每次运行前由页面勾选并注入本次运行配置，不进配置文件、不看全局 targets）----
+    @staticmethod
+    def _sniper_targets(ctx):
+        return (ctx.task_cfg("sniper").get("targets") or {})
+
+    @staticmethod
+    def _has_sniper_selection(targets):
+        if targets.get("multi_indices"):
+            return True
+        si = targets.get("single_index")
+        return ((not targets.get("multi")) and isinstance(si, int)
+                and not isinstance(si, bool) and si >= 0)
+
+    def _selected_windows(self, ctx):
+        """按抢关注自己选的窗口解析（不看全局 cfg["targets"]）。"""
+        targets = self._sniper_targets(ctx)
+        if not self._has_sniper_selection(targets):
+            return []
+        return ctx.select_windows(targets=targets)
+
+    def _is_multi_selection(self, ctx):
+        targets = self._sniper_targets(ctx)
+        return bool(targets.get("multi")) or len(targets.get("multi_indices") or []) > 1
+
     def preflight(self, ctx):
         tc = ctx.task_cfg(self.name)
         problems = []
@@ -61,9 +85,12 @@ class SniperTask(Task):
         for it in watchlist:
             if vision.load_template(it["template"]) is None:
                 problems.append(f"模板图丢失：{it['template']}（{it.get('name','?')}）")
-        if not ctx.select_windows():
-            problems.append(f"没找到/没选中目标窗口（标题含「{ctx.window.title_substr}」）"
-                            "，请先打开游戏并在「选择窗口」里选好")
+        targets = self._sniper_targets(ctx)
+        if not self._has_sniper_selection(targets):
+            problems.append("抢关注还没选择窗口 —— 请在「抢关注」页「选择窗口：」处勾选要操作的号"
+                            "（与侧栏「选择窗口」互相独立）")
+        elif not self._selected_windows(ctx):
+            problems.append("没找到抢关注所选窗口 —— 请确认游戏已打开，并在「抢关注」页重新勾选")
         return (len(problems) == 0), problems
 
     def _run(self, ctx):
@@ -84,7 +111,7 @@ class SniperTask(Task):
         # 把每轮要用的参数打包，传给 _snipe_one_round（避免一长串形参）
         pkg = (loop, regions, listing, templates, threshold, cooldown, snipe_speed, dry_run)
 
-        multi = ctx.cfg.get("targets", {}).get("multi", False)
+        multi = self._is_multi_selection(ctx)
         switch_delay = ctx.cfg.get("targets", {}).get("switch_delay_sec", 0.15)
 
         if not self._is_admin():
@@ -93,7 +120,8 @@ class SniperTask(Task):
 
         contexts = self._resolve_contexts(ctx, multi)
         if not contexts:
-            ctx.log("没找到/没选中目标窗口，已停止。", level="error")
+            ctx.log("没找到抢关注所选窗口，已停止 —— 请确认游戏已打开，并在「抢关注」页重新勾选。",
+                    level="error")
             return
 
         ctx.log(f"启动完成：{('多开轮转 ' + str(len(contexts)) + ' 个号') if multi else '单号'}，"
@@ -134,10 +162,10 @@ class SniperTask(Task):
         ctx.log(f"已停止。共循环 {rounds} 轮。")
 
     # ---- 多开轮转：窗口上下文的构建与维护 ----
-    def _resolve_contexts(self, ctx, multi):
-        """按选择把目标窗口包成「要轮转的上下文」列表。
+    def _resolve_contexts(self, ctx, multi, wins=None):
+        """按本次运行注入的专用窗口选择包成「要轮转的上下文」列表（不看全局 targets）。
         单开→复用主 ctx 并把它绑到选中的那个窗口；多开→每个号一个子上下文(带「号N」标签)。"""
-        wins = ctx.select_windows()
+        wins = self._selected_windows(ctx) if wins is None else wins
         if not wins:
             return []
         if multi:

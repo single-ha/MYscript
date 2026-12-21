@@ -21,8 +21,8 @@ def _abspath(path):
 
 
 # ---- 模板图内存缓存（P1：避免重复从磁盘读取+cv2.imdecode 解码）----
-# 同一模板在运行期会被反复调用（如 maybe_auto_organize 每 20s 检测一次 bag_full_icon，
-# 各任务 _load_flags 初始化时各读一次），缓存后仅首次产生磁盘 I/O。
+# 同一模板在运行期会被反复调用（如各任务的按钮匹配循环、各任务 _load_flags 初始化时各读一次），
+# 缓存避免重复读盘解码，仅首次产生磁盘 I/O。
 _template_cache = {}
 _template_lock = threading.Lock()
 
