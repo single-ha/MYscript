@@ -8,8 +8,8 @@
     → 点「切换账号」（直连入口）→ 在账号列表区滚轮翻找该号的账号卡片模板并点它
     → 点「进入游戏」→ 点「更换角色」→ 等「已有角色」标签：1 秒（loop.switch_role_tab_wait_sec）
     内没出现就再点一次「更换角色」，最多 loop.switch_role_retry_max 次 → 在角色列表区滚轮
-    翻找该号的角色卡片并点它 → 等进游戏完成：主界面（商城图标）判定到即放行；判不到则边清挡
-    图标弹窗边等，enter_game_settle_sec 兜底带截图放行（见 _wait_entered），单号绝不卡死整条链。
+    翻找该号的角色卡片并点它 → 该号立即结束，继续登录下一个号
+    （user 2026-12-22：登录任务不再检测商城图标/确认主界面，也不额外等待）。
 
 与其它任务的三处刻意不同（别照抄到别的任务）：
   · ENSURE_MAIN_ON_START=False：启动时游戏还没开，基类那步「先带回主界面」只会空转/误关界面。
@@ -137,8 +137,6 @@ class LoginTask(Task):
         for i, slot in enumerate(slots):
             if ctx.should_stop():
                 break
-            if i > 0:
-                self._interruptible_sleep(ctx, self._jitter(float(loop.get("client_between_sec", 3.0)), ctx))
             try:
                 ok = self._login_one(ctx, slot, i, names[slot], client, args, loop, threshold,
                                      flags, acc_flags.get(slot), char_flags.get(slot),
@@ -260,7 +258,8 @@ class LoginTask(Task):
                                   "角色卡图没标或样式变了（到账号库点该号的「标角色」重框）"):
             wctx.log(f"「已有角色」列表里没找到 {name} 的角色卡，该号跳过。", level="warn")
             return False
-        return self._wait_entered(wctx, loop)
+        # 点完角色卡即结束本号，不再确认主界面/商城图标，也不额外等待；直接登录下一个号。
+        return not ctx.should_stop()
 
     # ------------------------------------------------------------------
     # 各步小工具
@@ -416,90 +415,3 @@ class LoginTask(Task):
                     "接近阈值=阈值偏严（到「设置」页把「识别阈值（全局）」调低一点）；"
                     f"远低于阈值(如 <0.7)={miss_hint}。", level="warn")
         return res.found
-
-    def _wait_entered(self, ctx, loop):
-        """点完角色卡后等这个号真正进游戏。
-
-        以主界面判定（任务配置页「全局共享标定」里的商城图标，见 ui_state.is_main_screen）为准：
-          · True  → 已进入主界面，立即放行（下一个号继续登录）；
-          · None  → 未标定图标/抓图失败判不了，到 enter_game_settle_sec 兜底按完成收尾（向后兼容）；
-          · False → 画面能抓、图标已标定却没匹配上（最常见：进游戏后公告/活动弹窗盖住商城图标）——
-                    每轮先做受限弹窗关闭（_close_login_popup），到兜底时间仍 False 就存现场截图 + warn
-                    按已进入放行。⚠ 绝不 300 秒死等这个单一信号：曾因弹出挡住图标导致整套登录链
-                    卡在「账号1 已完成但账号2 迟迟不开」（user 2026-10-09 反馈）。"""
-        from ..ui import ui_state
-        wait_sec = max(1.0, float(loop.get("enter_game_wait_sec", 300)))
-        settle_sec = max(0.5, float(loop.get("enter_game_settle_sec", 8.0)))
-        end = time.time() + wait_sec
-        blind_until = time.time() + settle_sec
-        while not ctx.should_stop() and time.time() < end:
-            st = ui_state.is_main_screen(ctx.cfg, ctx.window)
-            if st is True:
-                ctx.log("已进入游戏主界面，本号完成。", level="hit")
-                return True
-            if st is None:
-                if time.time() >= blind_until:
-                    ctx.log("未标定「商城图标」无法确认是否已进游戏，按固定等待收尾"
-                            "（要精确判定请到「任务配置」页「全局共享标定」补标商城图标）。", level="warn")
-                    return True
-            else:  # False：图标已标定、画面能抓到但没匹配上
-                self._close_login_popup(ctx)
-                if time.time() >= blind_until:
-                    self._warn_entered_unconfirmed(ctx)
-                    return True
-            self._interruptible_sleep(ctx, 0.5)
-        if ctx.should_stop():
-            return False
-        ctx.log("等进游戏超时，本号按未完成处理。", level="warn")
-        return False
-
-    def _close_login_popup(self, ctx):
-        """登录「等进游戏」阶段的受限弹窗关闭：在前台号上命中 popup_close 就拟人点掉。
-
-        全局守卫对 LoginTask 是挂起的（POPUP_GUARD_OFF=True，因为切号/选号界面自带「×」，
-        怕把界面本身当弹窗点掉）；但到了「等进游戏」这个阶段画面必然是「进入中/主界面」，
-        此时清掉挡画面的公告/活动弹窗既安全又有必要（它能盖住商城图标导致 _wait_entered 误判）。
-        只点「×」、不升级 Esc；只在前台窗口动作；节流 popup_guard.interval_sec；
-        popup_close 未标定 / popup_guard.enabled=false 时静默跳过。"""
-        cfg = ctx.cfg or {}
-        pg = cfg.get("popup_guard") or {}
-        if not pg.get("enabled", True):
-            return
-        window = ctx.window
-        if window is None or window.rect() is None or not window.is_foreground():
-            return
-        now = time.time()
-        if now - getattr(self, "_login_popup_last", 0.0) < float(pg.get("interval_sec", 2.0)):
-            return
-        self._login_popup_last = now
-        from ..ui import ui_state
-        point = ui_state.find_popup_close(cfg, window)
-        if point is None:
-            return
-        ctx.mouse.human_move(point[0], point[1])
-        self.click_after_hit(ctx, point[0], point[1])
-        ctx.log("登录期弹窗守卫：点掉挡画面的公告/活动弹窗「×」。", level="hit")
-
-    def _warn_entered_unconfirmed(self, ctx):
-        """确认不到进游戏成功：存现场截图 + 商城图标对照分，供分辨「遮挡 vs 标定偏差」后放行。"""
-        rect = ctx.window.rect()
-        scene = ctx.window.grab_screen(rect) if rect is not None else None
-        cap = self._save_capture(ctx, scene, "login_entered_unconfirmed") if scene is not None else None
-        score = self._shop_icon_best_score(ctx, scene) if scene is not None else None
-        sc = ("，商城图标对照分 %.3f（阈值 %.2f）" % (score, match_threshold(ctx.cfg))) if score is not None else ""
-        extra = ("（截图 %s）" % cap) if cap else ""
-        ctx.log("进游戏后没确认到商城图标%s——多半被公告/活动弹窗挡住或图标样子变了，"
-                "已按进入完成放行、继续下一个号。若图标确实在画面上却频繁出现此提示，"
-                "请到「任务配置」页「全局共享标定」卡重校商城图标。%s" % (sc, extra), level="warn")
-
-    def _shop_icon_best_score(self, ctx, scene):
-        """诊断用：商城图标在当前画面里的最高匹配分（未标定/取不到返回 None）。"""
-        try:
-            shared = ((ctx.cfg or {}).get("tasks", {}) or {}).get("shared", {}) or {}
-            path = (shared.get("templates") or {}).get("shop_icon")
-            tpl = vision.load_template(path)
-            if tpl is None or scene is None:
-                return None
-            return float(vision.best_score(scene, tpl)[0])
-        except Exception:
-            return None

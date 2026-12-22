@@ -322,7 +322,6 @@ def _mk_login():
         "loop": {
             "match_threshold": 0.9,        # 模板匹配阈值（账号卡/流程模板共用）
             "client_launch_timeout_sec": 180,  # 启动客户端后等它的窗口出现的超时
-            "client_between_sec": 3.0,      # 一个号进完游戏到起下一个客户端之间的间隔
             "step_timeout_sec": 30,         # 等「用户/切换账号/选择账号/登录/进入游戏」出现的单步超时
             "first_client_ready_sec": 180,  # 首个号冷启动预算：第一次开客户端常要「获取更新信息→解压并打包
                                             #   动态资源→重载资源」，登录界面可能 30s 后才出来。只用于第 1 个号
@@ -330,8 +329,6 @@ def _mk_login():
             "switch_role_retry_max": 5,     # 点「更换角色」后最多点几次（含首次）：每次等 switch_role_tab_wait_sec
                                             #   没见到「已有角色」标签就再点一次「更换角色」
             "switch_role_tab_wait_sec": 1.0, # 每次点完「更换角色」等「已有角色」标签出现的时长（没等到=再点一次）
-            "enter_game_wait_sec": 300,     # 点「进入游戏」后等真正进游戏的上限
-            "enter_game_settle_sec": 8.0,   # 未标「商城图标」判不了主界面时，进游戏后固定等这么久
             "poll_sec": 0.3,                # 等按钮出现的轮询间隔
             "settle_sec": 0.6,              # 每点一下之后的画面落定等待
             "accept_any_new_window": True,  # 新窗口标题不含 window_title 时也认它（客户端登录窗标题可能与游戏窗口不同）

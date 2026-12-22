@@ -70,7 +70,7 @@ class LoginConfig(ctk.CTkFrame):
         self._path_row(card, 3)
         self._args_row(card, 4)
 
-        # 五个等待/阈值参数
+        # 等待/超时参数
         self.var_launch = self._num_row(
             card, 5, "等客户端窗口出现（秒）", "client_launch_timeout_sec", 180,
             "启动客户端后等它的窗口弹出来的上限。多开/机器慢就调大。")
@@ -81,10 +81,7 @@ class LoginConfig(ctk.CTkFrame):
             card, 7, "首个号冷启动等待（秒）", "first_client_ready_sec", 180,
             "第 1 个号第一次开客户端时，游戏常要先「获取更新信息→解压并打包动态资源→重载资源」，"
             "登录界面可能几十秒后才出来。这个预算只作用于第 1 个号的「切换账号」等待，其余号仍用单步等待。")
-        self.var_enter = self._num_row(
-            card, 8, "等进入游戏（秒）", "enter_game_wait_sec", 300,
-            "点完「进入游戏」后等这个号真正进游戏的上限（按商城图标判定主界面）。")
-        ctk.CTkFrame(card, fg_color="transparent", height=14).grid(row=9, column=0, sticky="ew")
+        ctk.CTkFrame(card, fg_color="transparent", height=14).grid(row=8, column=0, sticky="ew")
 
         self.refresh()
 
@@ -145,7 +142,6 @@ class LoginConfig(ctk.CTkFrame):
         self.var_launch.set(str(loop.get("client_launch_timeout_sec", 180)))
         self.var_step.set(str(loop.get("step_timeout_sec", 30)))
         self.var_cold.set(str(loop.get("first_client_ready_sec", 180)))
-        self.var_enter.set(str(loop.get("enter_game_wait_sec", 300)))
         _ready, txt, color = self._status(tc)
         self.lbl_calib.configure(text=txt, text_color=color)
 
@@ -209,8 +205,7 @@ class LoginConfig(ctk.CTkFrame):
     def _save_num(self, key, default):
         var = {"client_launch_timeout_sec": self.var_launch,
                "step_timeout_sec": self.var_step,
-               "first_client_ready_sec": self.var_cold,
-               "enter_game_wait_sec": self.var_enter}[key]
+               "first_client_ready_sec": self.var_cold}[key]
         try:
             val = float(var.get())
         except (TypeError, ValueError):
