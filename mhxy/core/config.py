@@ -228,11 +228,11 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
                                准备弹窗里没有此按钮，识别「准备已弹出」用 ready_popup（弹窗本身）
       ready_popup                  侠士本准备弹窗：准备弹窗本身的特征（标题/边框，可选；不是准备按钮）——
                                不在队长窗识别出它就没有「准备已弹出」信号
-      settlement                   结算界面（副本结束信号，识别到即收尾）
+    副本结束判定已改为右侧任务栏区域(nav_region) OCR 识别「完成」：不再用 settlement 模板、不再识别结算界面。
     loop 各键同旧 _mk_dungeon；extra：enter_retry_*/confirm_sec 为侠士「进入+准备」重试参数、
-    tuoying_* / enter_check_sec 为拓印临摹处理参数。
+    tuoying_* / enter_check_sec 为拓印临摹处理参数、clear_ocr_* 为任务栏「完成」OCR 判定参数。
     副本内主循环为统一轮询（dungeon_base._run_rounds，user 2026-09-21 拍板）：每帧按优先级检测
-    结算界面 → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟，见下各键注释。"""
+    右侧任务栏「完成」(OCR) → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟，见下各键注释。"""
     return {
         "loop": {
             "match_threshold": 0.9,     # 兼容旧调用点；实际值由顶层 cfg["match_threshold"] 统一注入（见 task_config）
@@ -242,10 +242,11 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
             "entry_skip_sec": 60,        # 副本内统一轮询的开局阶段空闲超时（传送动画结束、首个动作/结算出现的上限）
             "battle_timeout_sec": 600,   # 单场战斗上限：点「进入战斗」（或识别到战斗已开始）后在等本场打完全的空闲上限
             "max_rounds": 24,            # 副本内点「进入战斗」发起的最大场数（防无限循环，强制收尾）
-            "settle_grace": 0.05,        # 结算界面匹配阈值放宽量（结算画面一闪而过，比统一阈值放宽些提高召回）
+            "clear_ocr_min_conf": 0.8,   # 右侧任务栏区域 OCR 判「完成」的最低置信度（包含匹配）
+            "clear_ocr_gap_sec": 1.0,    # 「完成」连续两次确认的间隔；中途任一次没认到就重新计数
             "enter_grace": 0.10,         # 「进入战斗」与小闹钟同屏时的阈值放宽量：统一阈值下 enter 偶发
                                          #   差一点没命中，点小闹钟前放宽这么多再确认一次并优先点 enter
-            "still_end_sec": 20,         # 兜底判结束：画面连续静止这么久(秒)就判副本已结束（结算界面自动关闭后回到静止场景，不必干等超时）；命中战斗标识期间暂停累计；0=关
+            "still_end_sec": 20,         # 兜底判结束：画面连续静止这么久(秒)就判副本已结束（副本结束后回到静止场景，不必干等超时）；命中战斗标识期间暂停累计；0=关
             "still_diff": 6.0,           # 平均帧差低于此值视为静止（命中战斗标识期间不累计静止，战斗中画面再静也不误判）
             "enter_retry_max": 3,        # 侠士「进入+确认」重试上限
             "enter_retry_pause": 1.2,    # 重试前回队长重点进入前的停顿
@@ -279,6 +280,7 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
         "regions": {
             "scene": None,           # 主识别区(整窗或大半屏)
             "activity_list": None,   # 活动列表区域(滚轮在此找本副本卡片)
+            "nav_region": None,      # 右侧任务栏区域（OCR 识别「完成」判定副本结束；必标）
         },
         "templates": {
             "entry_common": None,    # 活动列表里的普通副本卡片
@@ -294,7 +296,6 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
             "enter_dungeon": None,   # 选择副本对话框里的「进入」按钮（普通/侠士共用）
             "xiashi_tab": None,      # 侠士进副本前先点的「侠士区」标签页（仅侠士用）
             "ready": None,           # 侠士进副本后各队员弹的「准备」按钮（队长不弹）
-            "settlement": None,      # 结算界面（副本结束信号；每轮打完轮询它，识别到即收尾）
         },
         "selected": ["dt_70_common", "dt_60_common1", "dt_60_common2",
                      "dt_70_xiashi", "dt_60_xiashi"],
@@ -1246,6 +1247,8 @@ def load_config():
         save_config(cfg)
     if _migrate_dungeon_ready(cfg):
         save_config(cfg)
+    if _migrate_dungeon_ocr_complete(cfg):
+        save_config(cfg)
     if _migrate_weekly_scoped_tpl(cfg):
         save_config(cfg)
     if _migrate_ob_confirm_key(cfg):
@@ -1404,6 +1407,41 @@ def _migrate_dungeon_ready(cfg):
     if rp and str(rp).replace("\\", "/").endswith("templates/tm_confirm.png"):
         tpl["ready"] = "templates/tm_ready.png"
         changed = True
+    return changed
+
+
+def _migrate_dungeon_ocr_complete(cfg):
+    """一次性迁移（副本结束判定改版）：不再识别结算界面，改为在右侧任务栏区域 nav_region
+    用 OCR 识别「完成」。清理旧 settlement 模板指针及其模板图（best-effort）、
+    loop.settle_grace 与旧试作键 settlement_scan_sec；nav_region 由用户在标定向导补标。
+    返回是否改动（改动由 load_config 存盘）。"""
+    tc = (cfg.get("tasks") or {}).get("dungeon")
+    if not isinstance(tc, dict):
+        return False
+    changed = False
+    loop = tc.get("loop")
+    if isinstance(loop, dict):
+        for k in ("settle_grace", "settlement_scan_sec"):
+            if k in loop:
+                loop.pop(k, None)
+                changed = True
+    tpl = tc.get("templates")
+    if isinstance(tpl, dict) and "settlement" in tpl:
+        rel = tpl.pop("settlement", None)
+        changed = True
+        paths = []
+        if rel:
+            norm = str(rel).replace("\\", "/")
+            if "tm_settlement" in norm:
+                p = Path(norm)
+                paths.append(p if p.is_absolute() else PROJECT_ROOT / p)
+        paths.append(PROJECT_ROOT / "templates/tm_settlement.png")
+        for p in paths:
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
     return changed
 
 

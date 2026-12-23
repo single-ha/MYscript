@@ -44,6 +44,12 @@ class TaskContext:
 
     # ---- 日志：任务调用 ctx.log(...)，GUI 通过 log_fn 收 ----
     def log(self, msg, level="info"):
+        # 点击调试截图不单独打一条日志，而是追加到紧随其后的点击日志行尾
+        # （鼠标 click 钩子/点击辅助函数在点下时记下 pending，调用方接着 log 点击动作）。
+        pending = getattr(self, "_pending_click_dbg", None)
+        if pending:
+            self._pending_click_dbg = []
+            msg = f"{msg}{''.join(pending)}"
         if self.label:                          # 多开：给日志加「[号N] 」前缀，三个号共用一个面板也能分清
             msg = f"[{self.label}] {msg}"
         self._log_fn(msg, level)
@@ -79,7 +85,8 @@ class TaskContext:
 
     def debug_snapshot(self, tag, scene=None, rect=None, note="", card_xy=None,
                        hits=None, tpl_wh=None, col_x0=None, col_x1=None,
-                       click_kind=None, filename=None, row_y0=None, row_y1=None):
+                       click_kind=None, filename=None, row_y0=None, row_y1=None,
+                       defer_log=False):
         """统一非点击/点击调试截图入口。返回 (ok, filename_or_None)。"""
         if not self._debug_on():
             return False, None
@@ -106,7 +113,11 @@ class TaskContext:
             )
             if ok:
                 day = datetime.datetime.now().strftime("%Y-%m-%d")
-                self.log(f"[调试] 已存诊断截图 captures_debug/{day}/{fname}", level="debug")
+                line = f"[调试] 已存诊断截图 captures_debug/{day}/{fname}"
+                if defer_log:
+                    self._pending_click_dbg = list(getattr(self, "_pending_click_dbg", []) or []) + [line]
+                else:
+                    self.log(line, level="debug")
             return ok, fname
         except Exception:
             return False, None
@@ -138,6 +149,7 @@ class TaskContext:
                 tpl_wh=tpl_wh,
                 click_kind=kind,
                 filename=fname,
+                defer_log=True,
             )
         except Exception:
             pass

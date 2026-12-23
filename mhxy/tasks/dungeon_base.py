@@ -30,7 +30,7 @@
      （只有队长弹、队员不弹），需按住鼠标沿随机图案描一遍再点「上传」才能继续进本、且无放弃/跳过按钮。
      处理：识别「拓印」标题 → 在标定的绘制区做拟人化区域填扫（core/scribble，图案随机但位置固定）→ 点上传；
      描完后轮询界面关闭；未标定或描完没被认可 → 日志提示手动临摹，轮询到界面消失自动继续。
-     普通副本路径顺带补「已进本验证（settlement/跳过/小闹钟任一出现）+ 超时重试」，拓印掩盖的失败不再傻等。
+     普通副本路径顺带补「已进本验证（跳过/小闹钟任一出现）+ 超时重试」，拓印掩盖的失败不再傻等。
      标定位置（全部在「工具」页「拓印」里标，存 tasks.tuoying，所有副本共用；只读这份新值，
      旧 tasks.shared / tasks.dungeon 里残留的旧值一律不沿用）：
      tuoying_title / tuoying_upload / tuoying_todo 模板存 tasks.tuoying.templates；tuoying_area 绘制区存 tasks.tuoying.regions
@@ -39,12 +39,13 @@
 子类只写：name / title / cat。其余完全通用。
 
 副本内统一轮询（user 2026-09-21 拍板，取代「等上一场→点闹钟→点进入战斗」的三段式分步等待）：
-  每帧按优先级检测 结算界面 → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟：
-  结算界面即判副本结束、立即进收尾；战斗标识=战斗中不做任何动作、等下次轮询；
+  每帧按优先级检测 右侧任务栏「完成」(OCR) → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟：
+  在右侧任务栏区域(nav_region)用 OCR 识别到「完成」（连续 2 次确认）即判副本完成、立即进收尾；
+  不再识别结算界面。战斗标识=战斗中不做任何动作、等下次轮询；
   跳过剧情/小闹钟/进入战斗 出现即点（点「进入战斗」计一场，达 max_rounds 强制收尾防死循环）。
   保留两层兜底：阶段空闲超时（开局 entry_skip_sec / 寻路 step_timeout_sec / 战斗 battle_timeout_sec，
-  超时=副本可能卡住或已结束，进收尾）与静止画面兜底（still_end_sec：结算界面一闪而过/副本结束后的
-  静止场景也判结束；命中战斗标识期间暂停累计，战斗中画面再静止也不会误判，user 2026-12-11）。
+  超时=副本可能卡住或已结束，进收尾）与静止画面兜底（still_end_sec：副本结束后的静止场景也判结束；
+  命中战斗标识期间暂停累计，战斗中画面再静止也不会误判，user 2026-12-11）。
 收尾动作：判结束后，再点一下屏幕 + 点小闹钟。
 
 配置/标定全存共享 tasks.dungeon（见 DUNGEON_CALIBRATION），各副本无独立配置。
@@ -52,6 +53,7 @@
 
 import time
 
+from ..core import ocr as ocr_mod
 from ..core import scan
 from ..core import vision
 from ..core import window as win_mod
@@ -69,17 +71,20 @@ DUNGEON_NS = "dungeon"                       # 共享配置命名空间（tasks.
 # ⚠ 拓印资产（tuoying_title/upload/todo 模板 + tuoying_area）**不在本表**：由 core.tuoying_flow.TuoyingFlow
 #   运行时直接读 tasks.tuoying（「工具」页「拓印」标定，见 TUOYING_TPL_KEYS），所有副本/宝图共用同一份。
 # 顺序按操作流程走，并作为标定向导里模板画廊的展示顺序（clock/battle_flag/join_button 已不在画廊，被 shared 取代）：
-#   卡片(普通/侠士) → 选择副本 → 侠士区标签页(侠士进副本前) → 进入 → 队员准备按钮(侠士) → 准备弹窗标志(可选) → 跳过/进入战斗/新版跳过 → 结算界面。
+#   卡片(普通/侠士) → 选择副本 → 侠士区标签页(侠士进副本前) → 进入 → 队员准备按钮(侠士) → 准备弹窗标志(可选) → 跳过/进入战斗/新版跳过。
+# 副本结束判定已改为右侧任务栏区域 OCR 识别「完成」，不再用 settlement 结算界面模板。
 # 「参加」按钮已统一到公共标定 join_button（tasks.shared，task_config 叠加注入同键），不再占用本表 join。
 SHARED_TPL_KEYS = ["entry_common", "entry_xiashi", "select",
                    "xiashi_tab", "enter_dungeon", "ready", "ready_popup",
                    "skip", "skip_new", "clock", "enter",
-                   "settlement", "battle_flag", "join_button"]
+                   "battle_flag", "join_button"]
 
 # 标定向导/就绪判据用的共享标定 spec（一次标定所有副本）
 DUNGEON_CALIBRATION = {
     "regions": [
         ("scene", "主识别区", "留空=整个窗口当识别区(推荐)；对话框/各按钮都在这里找", True),
+        ("nav_region", "右侧任务栏区域", "副本界面右侧任务栏里的当前副本任务条目所在区域；"
+                                       "脚本在该区域用 OCR 识别到「完成」字样即判定副本完成并收尾（必标）"),
         # activity_list 已在「任务配置」页「全局共享标定」卡统一标定（全任务共用），见 tasks.shared，
         # task_config() 已把 shared 叠加进本任务 regions，运行时直接 regions.get 即可。
         # 拓印绘制区 tuoying_area 在「工具」页「拓印」标定（存 tasks.tuoying），由 TuoyingFlow 运行时直读。
@@ -103,7 +108,6 @@ DUNGEON_CALIBRATION = {
         ("skip", "跳过剧情按钮", "副本内每轮先点的「跳过剧情」按钮（共用）"),
         ("skip_new", "新版跳过剧情按钮", "新版副本内的「跳过剧情」按钮（共用，备用）"),
         ("enter", "进入战斗按钮", "寻路到位后点它发起本场的「进入战斗」按钮（共用）"),
-        ("settlement", "结算界面", "副本结束时的结算画面（识别到即判结束收尾，共用）"),
     ],
     "watchlist": False,
 }
@@ -141,7 +145,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
 
     def __init__(self):
         self.flags = None
-        self._end_prev = None      # 收尾兜底：上一帧截图 / 连续静止计时 / 时刻（识别结算界面一闪而过后回场景的静止画面）
+        self._end_prev = None      # 收尾兜底：上一帧截图 / 连续静止计时 / 时刻（副本结束后的静止画面）
         self._end_still = 0.0
         self._end_prev_t = 0.0
 
@@ -183,6 +187,9 @@ class DungeonBaseTask(TuoyingFlow, Task):
             problems.append("『活动列表区域』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
         if not regions.get("activity_card"):
             problems.append("『活动列表卡片大小』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（所有任务共用）")
+        if not regions.get("nav_region"):
+            problems.append("『右侧任务栏区域』未标定 —— 请在副本标定向导里框选右侧任务栏的副本任务条目区域"
+                            "（用于 OCR 识别「完成」判定副本结束）")
         templates = tc.get("templates", {})
         # 必标模板：通用必标项之外，再剔除「本副本类型用不到」的类型专属项（见 _extra_optional_template_keys）。
         # entry_xiashi 对两类都可选（侠士本可兜底用普通卡，见 probe），统一在此排除。
@@ -210,6 +217,9 @@ class DungeonBaseTask(TuoyingFlow, Task):
 
         if not ctx.hotkeys.get("open_activity"):
             problems.append("缺快捷键 open_activity（如 alt+c）—— 请在设置里填")
+        # 副本完成判定完全依赖 OCR（右侧任务栏区域认「完成」）：依赖缺失应明确拦截而不是静默降级。
+        if not ocr_mod.is_available():
+            problems.append("OCR 依赖不可用（需 rapidocr + onnxruntime）—— 无法用右侧任务栏区域识别『完成』结束判定")
         if not skip_team:
             if not ctx.hotkeys.get("open_team"):
                 problems.append("缺快捷键 open_team（如 alt+t）—— 组队要用")
@@ -348,7 +358,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
             return
 
         # —— 副本内统一轮询（user 2026-09-21 拍板）：按优先级逐帧检测
-        #      结算界面 → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟 ——
+        #      右侧任务栏「完成」(OCR) → 战斗标识 → 跳过剧情 → 进入战斗 → 小闹钟 ——
         if not self._run_rounds(ctx, loop, regions, threshold):
             return
 
@@ -362,12 +372,13 @@ class DungeonBaseTask(TuoyingFlow, Task):
             ctx.log("没点到「小闹钟」（副本可能已自动结束）。流程结束。", level="warn")
 
     # ------------------------------------------------------------------
-    # 副本内统一轮询：结算界面 → 战斗标识 → 跳过剧情 → 小闹钟 → 进入战斗
+    # 副本内统一轮询：右侧任务栏「完成」(OCR) → 战斗标识 → 跳过剧情 → 小闹钟 → 进入战斗
     # ------------------------------------------------------------------
     def _run_rounds(self, ctx, loop, regions, threshold):
         """副本内主循环（取代原「等上一场→点小闹钟→等进入战斗」的三段式分步等待）：
         每 poll_sec（loop.poll_sec，默认 1s，可配）按优先级统一轮询识别：
-          · 结算界面  → 判副本结束，返回 True（调用方进收尾）；识别阈值比统一阈值放宽 settle_grace
+          · 右侧任务栏「完成」(OCR) → 在 nav_region 裁剪后用 OCR 认「完成」，连续 2 次确认即判副本完成，
+                        返回 True（调用方进收尾）；不再识别结算界面
           · 战斗标识  → 战斗中不做任何动作，等下次轮询（不重开阶段计时——战斗太久由 battle 超时兜底；
                         自动开战副本没机会点「进入战斗」，见其出现即切战斗阶段，让 battle_timeout_sec 生效）
           · 跳过剧情  → 点它（过剧情/上一场打完续战）
@@ -380,9 +391,9 @@ class DungeonBaseTask(TuoyingFlow, Task):
           · 阶段空闲超时：开局 entry_skip_sec / 寻路等待 step_timeout_sec / 战斗 battle_timeout_sec，
             超时=副本可能卡住或已结束，返回 True 进收尾（小闹钟的重复寻路由冷却+每帧轮询自然重试）
           · 发起战斗场次达 max_rounds 上限 → 强制收尾防死循环
-          · 静止画面兜底：画面连续静止 still_end_sec 秒（结算界面一闪而过/副本结束后的静止场景）也判结束；
+          · 静止画面兜底：画面连续静止 still_end_sec 秒（副本结束后的静止场景）也判结束；
             该判定排在「战斗标识」之后，命中战斗标识时直接跳过并清空累计（战斗期绝不触发，user 2026-12-11）；
-            触发时存一张现场截图 + 打印当时帧差，便于核对结算界面是否没认到
+            触发时存一张现场截图 + 打印当时帧差，便于核对
           · 重复点击看门狗：同一模板在几乎同一位置短时间内连点超上限 → 该模板退避一段时间并告警，
             防模板误命中/按钮已消失却仍匹配到背景时对同一位置无限连点
         返回：True=正常/兜底收尾；False=should_stop 中止。"""
@@ -392,14 +403,14 @@ class DungeonBaseTask(TuoyingFlow, Task):
         max_rounds = max(1, int(loop.get("max_rounds", 24)))
         still_sec = max(0, int(loop.get("still_end_sec", 20)))
         still_diff = float(loop.get("still_diff", 6.0))
-        grace = max(0.0, min(0.25, float(loop.get("settle_grace", 0.05))))
-        settle_th = threshold - grace
+        # 右侧任务栏 OCR 判「完成」：最低置信度 + 连续两次确认间隔（中途任一次没认到就重新计数）
+        complete_min_conf = float(loop.get("clear_ocr_min_conf", 0.8))
+        complete_gap = max(0.2, float(loop.get("clear_ocr_gap_sec", 1.0)))
         # 「进入战斗」与小闹钟同屏时的二次确认放宽量：统一阈值下 enter 偶发差一点没命中，
         # 绝不因此回落到点小闹钟；点小闹钟前用放宽阈值再认一次 enter，命中就优先点 enter。
         enter_grace = max(0.0, min(0.25, float(loop.get("enter_grace", 0.10))))
         enter_th = max(0.0, threshold - enter_grace)
         poll_sec = max(0.2, float(loop.get("poll_sec", 1.0)))   # 轮询间隔：空闲/等战斗的空转节奏，可配，默认 1s
-        stpl = self.flags.get("settlement")
 
         fights = 0                    # 已点「进入战斗」发起的场次（达 max_rounds 强制收尾）
         stage_at = time.time()        # 当前阶段起点（开局=刚进副本）
@@ -434,10 +445,83 @@ class DungeonBaseTask(TuoyingFlow, Task):
 
         bl_warned = False             # battle_flag 未标定只告警一次
         last_diag = 0.0
-        # 静止画面兜底状态（结算界面一闪而过/副本已结束的静止场景）
+        # 静止画面兜底状态（副本已结束后的静止场景）
         self._end_prev = None
         self._end_still = 0.0
         self._end_prev_t = 0.0
+
+        ocr_state = {"t_check": 0.0, "t_hit1": 0.0, "pending": False,
+                     "no_dep_logged": False, "error_logged": False}
+
+        def _check_complete_by_ocr(cur, scene_rect, now):
+            """在右侧任务栏区域(nav_region)用 OCR 找「完成」：连续 2 次命中才确认副本完成。
+
+            - 只裁剪 nav_region，不扫整窗；复用本轮已抓的 cur，不额外抓屏。
+            - 按 clear_ocr_gap_sec 节流并作为两次确认间隔，中途任一次没认到就重新计数。
+            - 完全替代旧 settlement 模板识别，不再识别结算界面。
+            """
+            if not ocr_mod.is_available():
+                if not ocr_state["no_dep_logged"]:
+                    ctx.log("OCR 依赖不可用（rapidocr/onnxruntime）→ 无法用右侧任务栏区域识别「完成」结束判定。",
+                            level="warn")
+                    ocr_state["no_dep_logged"] = True
+                return False
+
+            if now - ocr_state["t_check"] < complete_gap:
+                return False
+            nav_region = regions.get("nav_region")
+            if not nav_region or cur is None or scene_rect is None:
+                ocr_state["t_hit1"] = 0.0
+                ocr_state["pending"] = False
+                return False
+            nav_rect = ctx.window.region_to_screen_rect(nav_region)
+            if nav_rect is None:
+                ocr_state["t_hit1"] = 0.0
+                ocr_state["pending"] = False
+                return False
+            ocr_state["t_check"] = now
+
+            sh, sw = cur.shape[:2]
+            x0 = max(0, int(nav_rect[0] - scene_rect[0]))
+            y0 = max(0, int(nav_rect[1] - scene_rect[1]))
+            x1 = min(sw, x0 + int(nav_rect[2]))
+            y1 = min(sh, y0 + int(nav_rect[3]))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                return False
+            crop = cur[y0:y1, x0:x1]
+
+            try:
+                hit, detail = ocr_mod.contains_text(crop, "完成", min_conf=complete_min_conf)
+            except Exception as e:
+                if not ocr_state["error_logged"]:
+                    ctx.log(f"[OCR] 右侧任务栏「完成」识别异常（忽略本次）：{e}", level="warn")
+                    ocr_state["error_logged"] = True
+                ocr_state["t_hit1"] = 0.0
+                ocr_state["pending"] = False
+                return False
+
+            if not hit:
+                if ocr_state["t_hit1"] > 0:
+                    ctx.log("[OCR] 右侧任务栏「完成」复核中断（本次未认到），重新计数。", level="debug")
+                ocr_state["t_hit1"] = 0.0
+                ocr_state["pending"] = False
+                return False
+
+            text, score, _cy = detail
+            first = ocr_state["t_hit1"]
+            if first <= 0:
+                ocr_state["t_hit1"] = now
+                ocr_state["pending"] = True
+                ctx.log(f"[OCR] 右侧任务栏识别到「完成」（原文={text!r} 置信={score:.3f}），"
+                        f"{complete_gap:.1f}s 后复核。", level="debug")
+                return False
+            if now - first + 1e-6 < complete_gap:
+                return False
+            ctx.log(f"[OCR] 右侧任务栏连续 2 次识别到「完成」（复核原文={text!r} 置信={score:.3f}）"
+                    "→ 判定副本完成，进入收尾。", level="hit")
+            ocr_state["t_hit1"] = 0.0
+            ocr_state["pending"] = False
+            return True
 
         while not ctx.should_stop():
             if fights >= max_rounds:
@@ -447,13 +531,16 @@ class DungeonBaseTask(TuoyingFlow, Task):
             cur = ctx.window.grab_screen(rect) if rect else None
             now = time.time()
 
-            # ① 结算界面（优先级最高；识别到即判副本结束、进收尾）
-            if cur is not None and stpl is not None:
-                sm = vision.match(cur, stpl, settle_th,
-                                  template_name="settlement", task_name=self.name, window_rect=cur.shape[:2][::-1] if cur is not None else None)
-                if sm is not None:
-                    ctx.log(f"识别到结算界面（{sm[2]:.3f}，阈值{settle_th:.2f}），副本结束。", level="hit")
-                    return True
+            # ① 右侧任务栏「完成」（OCR 连续 2 次确认；识别到即判副本完成、进收尾）
+            if _check_complete_by_ocr(cur, rect, now):
+                return True
+            # 首次认到「完成」进入复核等待(pending)：期间绝不执行任何点击/动作
+            # （尤其不能点同帧并存的小闹钟/跳过剧情/进入战斗），等 clear_ocr_gap_sec 后
+            # 重抓一帧复核；复核未认到则 _check_complete_by_ocr 已清 pending，恢复正常轮询。
+            if ocr_state["pending"]:
+                wait = max(0.05, complete_gap - (now - ocr_state["t_check"]))
+                self._interruptible_sleep(ctx, wait)
+                continue
 
             # ② 战斗标识：战斗中不做任何动作，等下次轮询。
             #    ⚠ 必须先于「静止画面兜底」判断，且命中即清空静止累计（user 2026-12-11：60侠士战斗中
@@ -471,7 +558,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
                     self._interruptible_sleep(ctx, self._jitter(poll_sec, ctx))
                     continue
 
-            # ③ 静止画面兜底：结算界面一闪而过/副本已结束时回到的静止场景也判结束
+            # ③ 静止画面兜底：副本已结束时回到的静止场景也判结束
             #    （战斗期已在 ② 提前 continue，不会跑到这里；仅非战斗的静止场景才累计）
             if cur is not None and still_sec > 0:
                 if self._end_prev is not None:
@@ -479,12 +566,11 @@ class DungeonBaseTask(TuoyingFlow, Task):
                     dt = now - self._end_prev_t
                     self._end_still = (self._end_still + dt) if dd < still_diff else 0.0
                     if self._end_still >= still_sec:
-                        # 留证：静止兜底触发时存一张现场截图 + 打印当时的帧差，便于核对是
-                        # 「结算界面没认到」还是「副本真的已结束/停在静止场景」。
+                        # 留证：静止兜底触发时存一张现场截图 + 打印当时帧差，便于核对
+                        # 是「任务栏 OCR 没认到完成」还是「副本真的已结束/停在静止场景」。
                         cap = self._save_capture(ctx, cur, "dungeon_still_end") if cur is not None else None
                         ctx.log(f"画面已静止 {self._end_still:.0f}s（当前帧差 {dd:.2f} < 阈值 {still_diff:.1f}；"
-                                f"结算界面一闪而过/副本已结束，现场截图 {cap}），判定结束。",
-                                level="hit")
+                                f"现场截图 {cap}），判定结束。", level="hit")
                         return True
                 self._end_prev = cur
                 self._end_prev_t = now
@@ -502,7 +588,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
                 self._interruptible_sleep(ctx, self._jitter(poll_sec, ctx))
                 continue
 
-            # ⑤ 进入战斗：点它发起本场，进入战斗等待（等打完由战斗标识/跳过/结算承接）。
+            # ⑤ 进入战斗：点它发起本场，进入战斗等待（等打完由战斗标识/跳过/任务栏完成承接）。
             #    检测先于小闹钟：寻路到位后「进入战斗」与「小闹钟」同帧并存时优先点它，不受小闹钟抢戏
             hit = self._match_scene(cur, rect, "enter", threshold)
             if hit is not None:
@@ -626,7 +712,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
     def _enter_with_tuoying(self, ctx, assignments, loop, regions, threshold, step_to):
         """点「进入」后，普通/侠士走【同一个轮询】（user 2026-11-15 拍板整合，不再分类型）：
         每个轮询节拍在【队长窗口】依次检测三种互斥信号，命中哪个走哪个——
-          ① 进本标识（结算/跳过剧情/小闹钟 任一，见 _entered_signal_hit）→ 判进本成功，交 _run_rounds；
+          ① 进本标识（跳过剧情/小闹钟 任一，见 _entered_signal_hit）→ 判进本成功，交 _run_rounds；
           ② 拓印弹窗（拓印标题）→ 自动临摹+上传，完成后队长重新点「进入」再继续轮询（封顶 tuoying_reenter_max 次）；
           ③ 准备弹窗/队员准备（标了「准备」按钮模板才启用，见 _process_ready_once）→ 轮询各**队员**窗口点「准备」，
              队长弹窗没有准备按钮、绝不等队长；队员也可能直接进本（副本内标志出现即视为就绪）。
@@ -681,7 +767,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
             scene_rect = self._scene_rect(ctx, regions)
             cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
 
-            # ① 进本标识优先：结算/跳过剧情/小闹钟 任一出现即判进本成功
+            # ① 进本标识优先：跳过剧情/小闹钟 任一出现即判进本成功
             hit = self._entered_signal_hit(cur, scene_rect, threshold)
             if hit is not None:
                 key, score = hit
@@ -730,13 +816,13 @@ class DungeonBaseTask(TuoyingFlow, Task):
             self._interruptible_sleep(ctx, self._jitter(tick, ctx))
         return "abort"
 
-    _ENTERED_LABELS = {"settlement": "结算", "skip": "跳过剧情", "clock": "小闹钟"}
+    _ENTERED_LABELS = {"skip": "跳过剧情", "clock": "小闹钟"}
 
     def _entered_signal_hit(self, cur, scene_rect, threshold):
-        """进本标识检测：结算/跳过剧情/小闹钟 任一命中即返回 (key, score)，否则 None。"""
+        """进本标识检测：跳过剧情/小闹钟 任一命中即返回 (key, score)，否则 None。"""
         if cur is None:
             return None
-        for key in ("settlement", "skip", "clock"):
+        for key in ("skip", "clock"):
             m = self._match_scene(cur, scene_rect, key, threshold)
             if m is not None:
                 return key, m[2]

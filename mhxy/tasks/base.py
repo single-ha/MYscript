@@ -202,6 +202,18 @@ class Task:
         self._interruptible_sleep(ctx, self._jitter(0.3, ctx))
         st = ui_state.back_to_main_screen(ctx.cfg, ctx.window)
         if st is True:
+            # 调试开关开时留一张「已确认主界面」现场截图，路径追加到本行日志尾
+            if self._debug_on(ctx):
+                try:
+                    rect = ctx.window.rect()
+                    scene = ctx.window.grab_screen(rect) if rect is not None else None
+                    if scene is not None:
+                        ctx.debug_snapshot(
+                            "main_screen_ok", scene=scene, rect=rect,
+                            note="main_screen_confirmed", defer_log=True,
+                        )
+                except Exception:
+                    pass
             ctx.log("已确认在主界面，开跑。", level="info")
         elif st is None:
             ctx.log("无法判断主界面（大概率没标定「商城图标」）——可在「任务配置」页「全局共享标定」卡补标，本次照旧开跑。",

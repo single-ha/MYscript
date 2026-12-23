@@ -607,7 +607,8 @@
                 "entry_skip_sec": 60,
                 "battle_timeout_sec": 600,
                 "max_rounds": 24,
-                "settle_grace": 0.05,
+                "clear_ocr_min_conf": 0.8,
+                "clear_ocr_gap_sec": 1.0,
                 "enter_grace": 0.10,
                 "still_end_sec": 20,
                 "still_diff": 6.0,
@@ -627,7 +628,8 @@
             },
             "regions": {
                 "scene": null,
-                "activity_list": null
+                "activity_list": null,
+                "nav_region": null
             },
             "templates": {
                 "entry_common": null,
@@ -640,8 +642,7 @@
                 "ready_popup": null,
                 "skip": null,
                 "clock": null,
-                "enter": null,
-                "settlement": null
+                "enter": null
             },
             "selected": [
                 "dt_70_common",

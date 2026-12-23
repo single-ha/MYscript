@@ -81,13 +81,17 @@ def _row_bands(bw, min_h=6, gap_merge=4):
     """横向投影找文字行：返回 [(y0, y1), ...]（含端点）。
 
     价格列的行间距远大于字内空隙；字内偶有断层（如「1」的冠部）用 gap_merge 合并。
-    连通域噪点（逗号/小点）先按面积和高度剔掉，避免它们单独撑出一条伪行。
+    连通域噪点（逗号/小点）先按面积和高度剔掉，避免它们单独撑出一条伪行；
+    紧贴裁剪区左右边的细竖线（窗口/面板边框）不是文字，且会纵向桥接相邻文字行，一并剔掉。
     """
     n, _lab, stats, _cent = cv2.connectedComponentsWithStats(bw, 8)
     clean = np.zeros_like(bw)
+    bw_h, bw_w = bw.shape[:2]
     for i in range(1, n):
         x, y, w, h, area = stats[i]
         if h < min_h or area < 8 or w < 1:
+            continue
+        if w <= 2 and (x <= 1 or x + w >= bw_w - 1):
             continue
         clean[y:y + h, x:x + w] = 255
     proj = (clean > 0).sum(axis=1)
@@ -102,8 +106,18 @@ def _row_bands(bw, min_h=6, gap_merge=4):
         bands.append([start, len(proj) - 1])
     merged = []
     for b in bands:
-        if merged and b[0] - merged[-1][1] - 1 <= gap_merge:
-            merged[-1][1] = b[1]
+        if not merged:
+            merged.append(b[:])
+            continue
+        prev = merged[-1]
+        gap = b[0] - prev[1] - 1
+        prev_h = prev[1] - prev[0] + 1
+        cur_h = b[1] - b[0] + 1
+        # 两个各自都有完整行高、且间隔 >=2px 的带视为相邻两行，不合并
+        # （任务栏等紧凑 UI 两行文字间距可能只有 2~3px，不能按 gap_merge 桥接）
+        both_rows = prev_h >= min_h * 2 and cur_h >= min_h * 2 and gap >= 2
+        if gap <= gap_merge and not both_rows:
+            prev[1] = b[1]
         else:
             merged.append(b[:])
     return [(y0, y1) for y0, y1 in merged if y1 - y0 + 1 >= min_h]
