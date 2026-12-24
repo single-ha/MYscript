@@ -86,6 +86,7 @@ class TaskContext:
     def debug_snapshot(self, tag, scene=None, rect=None, note="", card_xy=None,
                        hits=None, tpl_wh=None, col_x0=None, col_x1=None,
                        click_kind=None, filename=None, row_y0=None, row_y1=None,
+                       ocr_x0=None, ocr_x1=None, ocr_y0=None, ocr_y1=None,
                        defer_log=False):
         """统一非点击/点击调试截图入口。返回 (ok, filename_or_None)。"""
         if not self._debug_on():
@@ -105,6 +106,10 @@ class TaskContext:
                 col_x1=col_x1,
                 row_y0=row_y0,
                 row_y1=row_y1,
+                ocr_x0=ocr_x0,
+                ocr_x1=ocr_x1,
+                ocr_y0=ocr_y0,
+                ocr_y1=ocr_y1,
                 card_xy=card_xy,
                 hits=hits,
                 tpl_wh=tpl_wh,

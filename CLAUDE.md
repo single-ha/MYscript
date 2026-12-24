@@ -28,9 +28,13 @@
 5. **用户基本不读代码**：只在明确告知「需要你手动改/操作」时才让用户动手；能一键/GUI 就傻瓜化。
 6. **模块化、可持续扩展**，GUI 现代简约、信息密度适中。
 7. **活动列表卡片**：入口是卡片、默认两张一排，右侧有「参加」。找「参加」只能在条目所属卡片的列内找，
-   不能横向扫到列表右缘（曾点进隔壁卡）。公共标定 `activity_card` 只用于找「参加」的行带、列宽/列数和贴边判定；
-   列表滚动**每次固定 1 格**，方向沿用 `scroll_step` 正负。排数可用 `tasks.<name>.loop.activity_columns` 调整。
-   实现见 `core/config.py`、`tasks/base.py`（`_find_join_in_column` / `_activity_scroll_step`）。
+   不能横向扫到列表右缘（曾点进隔壁卡）。**优先用公共模板 `join_button` 在条目所属列内匹配**（可选标定），
+   命中须落在本行带容差内防误点隔壁行；模板未标定或未命中时用 **OCR 兜底**（固定几何窄横条直接送 rec 识别
+   「参加」二字，不经 Otsu/切行，`_join_ocr_geom` / `_find_join_ocr`）。公共标定 `activity_card` 只用于
+   行带、列宽/列数和贴边判定；`join_done` 模板仍用于判「完成」。列表滚动**每次固定 1 格**，方向沿用
+   `scroll_step` 正负。排数可用 `tasks.<name>.loop.activity_columns` 调整。
+   实现见 `core/ocr.py`（`find_line_text` / `read_line_texts`）、`core/config.py`、`tasks/base.py`
+   （`_find_join_on_row` / `_find_join_in_column` / `_find_join_ocr` / `_activity_scroll_step`）。
 8. **GUI 文字换行**：所有可能超一行的说明文字一律 `theme.bind_wraplength(label)` + `sticky="ew"`/`fill="x"`，
    **禁止写死 `wraplength=数字`**；改动前先看 `theme.bind_wraplength` 的 docstring（误解会截断/振荡）。
 9. **多开通用**：
@@ -43,8 +47,8 @@
 11. **匹配缓存**：只能复用「最近一帧对象」并强引用该帧与模板（identity 判等），**绝不按 `id()` 跨帧缓存**——
     地址复用会把旧帧命中套到新帧上，导致无限连点。标定/重载模板时清缓存。同位置连点看门狗仍在
     `dungeon_base._run_rounds`。
-12. **共享标定**：活动列表 `activity_list`、背包列表 `bag_list` 和公共模板（`join_button`、`battle_flag`、
-    `clock`、`gg_next`、`back_close`、`popup_close`、`activity_ui_flag`、红蓝药相关等）都存 `tasks.shared`，
+12. **共享标定**：活动列表 `activity_list`、背包列表 `bag_list` 和公共模板（`battle_flag`、
+    `clock`、`join_button`、`gg_next`、`back_close`、`popup_close`、`activity_ui_flag`、红蓝药相关等）都存 `tasks.shared`，
     只在「通用」页公共标定标一次；`task_config()` 运行时叠加进各任务，标定写共享键时只写 `tasks.shared`。
     键集合/必标关系在 `core/config.py` 的 `SHARED_*` / `TASK_SHARED_*`。`back_close` 等多样式模板走
     `MULTI_TPL_KEYS` + `tpl_paths()`。拓印资产不在此，存 `tasks.tuoying`（工具页）。

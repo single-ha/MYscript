@@ -37,6 +37,7 @@ import time
 from ..core import vision
 from ..core import rotation
 from ..core import scan
+from ..core import ocr as ocr_mod
 from ..core.tuoying_flow import TuoyingFlow
 from ..ui import ui_state
 from ..core.config import BATTLE_FLAG_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY
@@ -62,18 +63,16 @@ _STILL_DIFF = 8.0   # 帧差低于此视为画面静止（人物不动）的默�
 #   运行时日志会实时打印真实帧差，照着把阈值设到「静止时帧差」之上、「走动时帧差」之下即可。
 
 # 必备模板（缺失则 preflight 阻断）与可选模板（缺失仅 warn）
-#   「参加」按钮=活动列表里「宝图任务」那一行右侧的按钮，已统一到公共标定 join_button（按行匹配点它，
-#   不是点条目本身）。
+#   活动列表里「宝图任务」那一行右侧的「参加」按钮优先用公共模板 join_button 匹配，未标定/未命中走 OCR 兜底。
 #   flag_next_map=「使用」按钮已迁 tasks.shared（公共标定叠加注入），键仍列此供 templates.get 读值。
 _FLAG_KEYS = ["flag_treasure_entry", "flag_tingting",
-              "battle_flag", "flag_next_map", "treasure_item", "flag_bag_arrange",
-              "join_button"]
+              "battle_flag", "flag_next_map", "treasure_item", "flag_bag_arrange"]
 # 必备模板（缺失则 preflight 阻断）：flag_next_map=「使用」按钮（挖宝续挖必点）与 battle_flag
 # （虽不点它，但「静止判定」要在战斗期暂停——不标它一进战斗就被误判收集提前完成/挖完）都要标。
-# 它们与参加按钮 join_button 都走公共共享模板 tasks.shared.templates（在「任务配置」页「全局共享标定」卡
-# 标定，全任务共用，task_config 已把它们叠加进本任务 templates），均列入此表让 preflight 一并拦截。
+# 它们都走公共共享模板 tasks.shared.templates（在「任务配置」页「全局共享标定」卡标定，全任务共用，
+# task_config 已把它们叠加进本任务 templates），均列入此表让 preflight 一并拦截。
 _REQUIRED_FLAGS = ["flag_treasure_entry", "flag_tingting",
-                   "flag_next_map", "battle_flag", "treasure_item", "join_button"]
+                   "flag_next_map", "battle_flag", "treasure_item"]
 
 
 @register
@@ -91,7 +90,7 @@ class TreasureMapTask(TuoyingFlow, Task):
         ],
         "templates": [
             ("flag_treasure_entry", "宝图任务入口", "活动列表里「宝图任务」那一条，框图标+文字、要独特"),
-            # 「参加」按钮已统一到「任务配置」页「全局共享标定」卡（join_button），这里不再单列，旧标定自动迁移
+            # 活动卡片右侧「参加」按钮优先用公共模板 join_button 匹配，未标定/未命中走 OCR 兜底
             ("flag_tingting", "「听听无妨」选项", "和 NPC 对话弹框里要点的那个选项"),
             ("treasure_item", "藏宝图道具", "背包里藏宝图那个图标的样子"),
             ("flag_bag_arrange", "背包「整理」按钮", "打开背包后那个「整理」按钮。每次回开背包确认前先点它让道具归位（可选，找不到就跳过）", True),
@@ -123,10 +122,11 @@ class TreasureMapTask(TuoyingFlow, Task):
                     problems.append("『战斗界面标志』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（全任务共用）")
                 elif tk == FLAG_NEXT_MAP_TPL_KEY:
                     problems.append("『使用』按钮未标定 —— 请到「任务配置」页「全局共享标定」卡框选（宝图挖宝续挖必标，标一次全通用）")
-                elif tk == "join_button":
-                    problems.append("『参加按钮』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（全任务共用）")
                 else:
                     problems.append(f"模板『{tk}』缺失或加载失败 —— 请在标定向导里框选裁图")
+
+        if not ocr_mod.is_available():
+            problems.append("OCR 依赖不可用（rapidocr / onnxruntime）—— 活动列表「参加」OCR 兜底需要它，请安装依赖")
 
         # 判「是否已有宝图」要开活动列表找入口/参加，必须有 open_activity 快捷键（默认 Alt+C）
         if not ctx.hotkeys.get("open_activity"):
@@ -166,7 +166,7 @@ class TreasureMapTask(TuoyingFlow, Task):
             return
 
         if dry_run:
-            hint = "手动打开对应界面，看日志能否认出 宝图入口/参加按钮/听听无妨/战斗/下一张/藏宝图"
+            hint = "手动打开对应界面，看日志能否认出 宝图入口/听听无妨/战斗/下一张/藏宝图（「参加」优先模板、未命中走 OCR）"
             ctx.log("演练模式：不会真正推进副本，仅对各号当前屏幕循环做『各标志识别自检』。"
                     + hint + ("（多号逐个扫描）" if multi else "") + "。", level="warn")
             self._dry_run_selfcheck(ctx, contexts, multi, regions, threshold, switch_delay)
@@ -626,14 +626,6 @@ class TreasureMapTask(TuoyingFlow, Task):
         ctx.log(f"{label}…帧差 {d}（静止阈值 {still_diff}，已静止 {held:.1f}/{idle_need}s）{extra}")
         rec["t_diag"] = now
 
-    def _find_join_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop):
-        """统一实现见 base.Task._find_join_in_column（整列枚举取离卡片行最近那枚「参加」）。
-        宝图卡片入口为 flag_treasure_entry；参加按钮用公共标定 join_button。"""
-        return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
-                                          self.flags.get("join_button"),
-                                          self.flags.get("flag_treasure_entry"),
-                                          max_follow_cap=self._join_row_half(ctx, loop))
-
     def _load_flags(self, tc):
         templates = tc.get("templates", {})
         return {k: vision.load_template(templates.get(k)) if templates.get(k) else None
@@ -719,7 +711,7 @@ class TreasureMapTask(TuoyingFlow, Task):
     def _dry_run_selfcheck(self, ctx, contexts, multi, regions, threshold, switch_delay):
         """演练：周期性对【每个号】当前屏幕识别各标志，报告命中，便于用户验证模板/阈值。
         是否已有宝图走运行期自动判，故阶段A(宝图入口/参加/听听无妨)与阶段B(下一张/藏宝图)标志全自检。"""
-        keys = [("flag_treasure_entry", "宝图入口"), ("join_button", "参加按钮"),
+        keys = [("flag_treasure_entry", "宝图入口"),
                 ("flag_tingting", "听听无妨"), ("battle_flag", "战斗"),
                 ("flag_next_map", "使用"), ("treasure_item", "藏宝图"),
                 ("flag_bag_arrange", "整理按钮")]

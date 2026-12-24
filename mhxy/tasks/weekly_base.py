@@ -24,8 +24,8 @@
     或找到卡片但没找到「参加」按钮（含：整段列表翻完无卡片 / 认出卡片连确认多次没「参加」/
     NPC「参加活动」超时 / 点完确认后进不去任务场景）——此时活动不可再开 = 周常自然收尾。
 
-★ 本任务复用 base.Task 的 _find_join_ready/_find_join_in_column（只在该卡片所在列内找
-「参加」、不点右邻卡片）与 _save_capture/_jitter/_interruptible_sleep 等工具。
+★ 本任务复用 base.Task 的 _find_join_ready（优先公共模板 join_button 在卡片所在列内匹配，
+未标定/未命中时 OCR 只在该列右侧按钮区识别「参加」，不点右邻卡片）与 _save_capture/_jitter/_interruptible_sleep 等工具。
 
 子类只写：name / title / description。其余完全通用（标定 spec 见本类 CALIBRATION）。
 """
@@ -34,6 +34,7 @@ import time
 
 from ..core import scan
 from ..core import vision
+from ..core import ocr as ocr_mod
 from ..core import window as win_mod
 from ..core.teaming import (TeamFormation, TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES)
 from ..ui import ui_state
@@ -41,7 +42,8 @@ from ..ui.common import required_templates
 from .base import Task
 
 # 每个号/每轮的模板键（card/confirm/enter/claim_task 在任务自身命名空间标定；
-# battle_flag / clock / join_button（参加按钮）在「任务配置」页全局共享标定，task_config 叠加进本任务 templates）。
+# battle_flag / clock 在「任务配置」页全局共享标定，task_config 叠加进本任务 templates）；
+# 活动列表「参加」按钮优先用公共模板 join_button 在条目所属列内匹配，未标定或未命中时走 OCR 兜底。
 # ⚠ 模板要在这里登记，_load_flags 只按本列表建字典 —— 漏登记 = 运行期永远取不到该模板
 #   （踩过：claim_task 漏加 → 这一步永远走「没标定」分支、静默失效）。
 # （现移到 WeeklyBaseTask 类属性，子类可覆盖删减步骤）
@@ -75,9 +77,9 @@ class WeeklyBaseTask(Task):
     # 多人任务：先自动组队，再由队长窗口跑两阶段循环（不做逐号轮转）
 
     # 本任务用到的模板键（子类可覆盖以删减步骤，如门派闯关去掉 confirm/enter/battle_flag）
-    # 「参加」按钮已统一到公共标定 join_button（tasks.shared，task_config 叠加注入同键），这里不再单列。
+    # 活动列表「参加」按钮优先用公共模板 join_button 在条目所属列内匹配，未标定或未命中时走 OCR 兜底。
     _FLAG_KEYS = ["card", "confirm", "enter", "battle_flag", "clock", "claim_task",
-                  "join_button", "select_play", "gg_next"]
+                  "select_play", "gg_next"]
 
     CALIBRATION = {
         "regions": [
@@ -86,7 +88,7 @@ class WeeklyBaseTask(Task):
         ],
         "templates": [
             ("card", "活动卡片", "活动列表里本任务那张卡片，框「图标+文字」、要独特（别的活动长得像）"),
-            # 「参加」按钮已统一到「任务配置」页「全局共享标定」卡（join_button），这里不再单列，旧标定自动迁移
+            # 活动卡片右侧「参加」按钮优先用公共模板 join_button 匹配，未标定/未命中走 OCR 兜底
             ("confirm", "NPC「参加活动」按钮", "自动寻路到活动 NPC 后对话框里要点的「参加活动」按钮"
                                               "（每个活动的图样文案不同）"),
             ("enter", "进入战斗按钮", "做任务场景里点它发起战斗的「进入战斗」按钮"),
@@ -160,7 +162,7 @@ class WeeklyBaseTask(Task):
             p = templates.get(tk)
             if not p or vision.load_template(p) is None:
                 problems.append(f"模板『{tk}』缺失或加载失败 —— 请在标定向导里框选裁图")
-        shared_keys = ["battle_flag", "clock", "join_button"]
+        shared_keys = ["battle_flag", "clock"]
         if self.NEEDS_SELECT_PLAY:
             # 海底世界「选择玩法」后要点公共「确认」按钮：复用共享 gg_next（与抓鬼「确定按钮」同款）
             shared_keys.append("gg_next")
@@ -168,12 +170,14 @@ class WeeklyBaseTask(Task):
             p = templates.get(sk)
             if not p or vision.load_template(p) is None:
                 label = {"battle_flag": "战斗界面标志", "clock": "小闹钟(寻路)",
-                         "join_button": "参加按钮",
                          "gg_next": "确定按钮(海底世界选玩法后点它确认)"}[sk]
                 problems.append(f"『{label}』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（全任务共用）")
 
         if not ctx.hotkeys.get("open_activity"):
             problems.append("缺快捷键 open_activity（如 alt+c）—— 请在设置里填")
+
+        if not ocr_mod.is_available():
+            problems.append("OCR 依赖不可用（rapidocr / onnxruntime）—— 活动列表「参加」OCR 兜底需要它，请安装依赖")
 
         sizes = {tuple(w.rect()[2:4]) for w in wins if w.rect()}
         if len(sizes) > 1:
@@ -480,9 +484,10 @@ class WeeklyBaseTask(Task):
                 if r == "nudged":
                     return scan.STAY, None
                 self._interruptible_sleep(ctx, self._jitter(0.15, ctx))
-            ctx.log("认出活动卡片但连确认多次都没找到其「参加」按钮 → 判不可参加，中止。", level="warn")
+            ctx.log("认出活动卡片但连确认多次都没识别到其「参加」按钮 → 判不可参加，中止"
+                    "（OCR 识别「参加」失败请看日志/留证截图）。", level="warn")
             # 判定中止前再强制存一张「标注了查找范围」的留证图（不受 8s 节流影响，
-            # 保证中止现场一定有一张能看出查找列/行带/候选分数的图）。
+            # 保证中止现场一定有一张能看出查找列/行带/OCR 文字框的图）。
             self._capture_join_unknown(ctx, list_region, entry_xy, loop, force=True)
             return scan.ACCEPT, {"abort_no_join": True}
 
@@ -565,15 +570,6 @@ class WeeklyBaseTask(Task):
         templates = tc.get("templates", {})
         return {k: vision.load_template(templates.get(k)) if templates.get(k) else None
                 for k in self._FLAG_KEYS}
-
-    def _find_join_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop):
-        """统一实现见 base.Task._find_join_in_column（整列枚举取离卡片行最近那枚「参加」）。
-        周常卡在此传 max_follow_cap：认出的卡片那行若没有匹配上的「参加」，宁可微滚重找，
-        也绝不把隔壁行/邻卡按钮（曾 d=65 进错活动）当目标。"""
-        return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
-                                         self.flags.get("join_button"),
-                                         self.flags.get("card"),
-                                         max_follow_cap=self._join_row_half(ctx, loop))
 
     def _scene_rect(self, ctx, regions):
         region = regions.get("scene")

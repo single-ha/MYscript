@@ -59,16 +59,15 @@ S_BATTLE = "BATTLE"                 # 自动战斗中：盯「进入战斗」续
 S_LEAVE = "LEAVE"                   # 失败/超时后：点「离开」收尾本轮
 
 # 模板键（用 sr_ 前缀，避免与运镖/宝图同名模板在磁盘互相覆盖——存盘按 templates/tm_<key>.png）。
-# 战斗标识与「参加」按钮走公共共享模板 tasks.shared.templates（「任务配置」页「全局共享标定」卡标定，全任务共用），
-# task_config 已把它们叠加进本任务 templates，用同 key（battle_flag / join_button）读，不必各自标。
+# 战斗标识走公共共享模板 tasks.shared.templates（「任务配置」页「全局共享标定」卡标定，全任务共用），
+# task_config 已把它叠加进本任务 templates，用同 key（battle_flag）读，不必各自标。
+# 活动列表「参加」按钮优先用公共模板 join_button 在条目所属列内匹配，未标定或未命中时走 OCR 兜底。
 _FLAG_KEYS = ["sr_entry", "sr_select", "sr_dungeon_enter", "sr_confirm",
               "sr_continue", "sr_enter_battle", "sr_leave",
-              "sr_fail", "battle_flag", "join_button"]
+              "sr_fail", "battle_flag"]
 # 必备：缺失则 preflight 阻断。（通关改由 nav_region 的 OCR 判定，sr_clear 模板标定已删除。）
-# 参加按钮 join_button 走共享注入，也列入此表让 preflight 一并拦截（缺失时指路到「全局共享标定」卡）。
 _REQUIRED_FLAGS = ["sr_entry", "sr_select",
-                   "sr_continue", "sr_enter_battle", "sr_leave",
-                   "join_button"]
+                   "sr_continue", "sr_enter_battle", "sr_leave"]
 
 
 @register
@@ -87,7 +86,7 @@ class SecretRealmTask(Task):
         ],
         "templates": [
             ("sr_entry", "活动卡片入口", "活动列表里要点「参加」的那张卡片，框图标+文字、要独特"),
-            # 「参加」按钮已统一到「任务配置」页「全局共享标定」卡（join_button），这里不再单列，旧标定自动迁移
+            # 活动卡片右侧「参加」按钮优先用公共模板 join_button 匹配，未标定/未命中走 OCR 兜底
             ("sr_select", "「秘境降妖」选项", "点参加后弹出的对话框里那个「秘境降妖」选项/按钮"),
             ("sr_dungeon_enter", "「进入」按钮", "若有「选择副本」界面，框左下角那个「进入」按钮。"
                                                        "几个进入长得一样，运行时只在左下角比例框里找；没有选副本环节可不标", True),
@@ -122,10 +121,7 @@ class SecretRealmTask(Task):
         for tk in _REQUIRED_FLAGS:
             path = templates.get(tk)
             if not path or vision.load_template(path) is None:
-                if tk == "join_button":
-                    problems.append("『参加按钮』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（全任务共用）")
-                else:
-                    problems.append(f"模板『{tk}』缺失或加载失败 —— 请在标定向导里框选裁图")
+                problems.append(f"模板『{tk}』缺失或加载失败 —— 请在标定向导里框选裁图")
 
         if not ctx.hotkeys.get("open_activity"):
             problems.append("打开『活动』缺快捷键：请在 config.hotkeys.open_activity 填上（如 alt+c）")
@@ -140,9 +136,10 @@ class SecretRealmTask(Task):
             if not templates.get(tk) or vision.load_template(templates.get(tk)) is None:
                 ctx.log(f"提示：可选模板『{tk}』({label})未标定，将降级处理（可靠性略降）。", level="warn")
 
-        # 通关判定完全依赖 OCR（nav_region 里认「通关」）：依赖缺失应明确拦截而不是静默降级。
+        # 通关判定与活动列表「参加」按钮都依赖 OCR：依赖缺失应明确拦截而不是静默降级。
         if not ocr_mod.is_available():
-            problems.append("OCR 依赖不可用（需 rapidocr + onnxruntime）—— 无法用任务栏区域识别『通关』结束判定")
+            problems.append("OCR 依赖不可用（需 rapidocr + onnxruntime）—— 无法用任务栏区域识别『通关』"
+                            "或用活动列表 OCR 识别『参加』")
 
         return (len(problems) == 0), problems
 
@@ -357,7 +354,7 @@ class SecretRealmTask(Task):
                 # 卡片完整显示仍没找到「参加」→ 告警一次+原地重试（走 scroll_search 的 STAY）。
                 if not rec["_join_warned"]:
                     rec["_join_warned"] = True
-                    ctx.log("认出卡片但「参加」按钮一直没出现（已自动微滚补全；检查公共标定 join_button 模板/阈值），原地重试。", level="warn")
+                    ctx.log("认出卡片但「参加」按钮一直没识别到（已自动微滚补全；OCR 识别「参加」失败请看日志/留证截图），原地重试。", level="warn")
             # 认出条目但没找到参加：不滚动（会滚走目标），原地重试
             return scan.STAY, None
 
@@ -782,14 +779,6 @@ class SecretRealmTask(Task):
             return True
         return False
 
-    def _find_join_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop):
-        """统一实现见 base.Task._find_join_in_column（整列枚举取距离卡片行最近那枚「参加」）。
-        秘境降妖卡片为 sr_entry；参加按钮用公共标定 join_button。"""
-        return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
-                                          self.flags.get("join_button"),
-                                          self.flags.get("sr_entry"),
-                                          max_follow_cap=self._join_row_half(ctx, loop))
-
     def _load_flags(self, tc):
         templates = tc.get("templates", {})
         return {k: vision.load_template(templates.get(k)) if templates.get(k) else None
@@ -838,7 +827,7 @@ class SecretRealmTask(Task):
 
     def _dry_run_selfcheck(self, ctx, contexts, multi, regions, threshold, switch_delay, deadline):
         """演练：周期性对【每个号】当前屏幕识别各标志，报告命中，便于验证模板/阈值。"""
-        keys = [("sr_entry", "活动卡片"), ("join_button", "参加"), ("sr_select", "秘境降妖"),
+        keys = [("sr_entry", "活动卡片"), ("sr_select", "秘境降妖"),
                 ("sr_dungeon_enter", "选副本-进入"), ("sr_confirm", "确定"),
                 ("sr_continue", "继续挑战"),
                 ("sr_enter_battle", "进入战斗"), ("sr_leave", "离开"),

@@ -70,14 +70,14 @@ DUNGEON_NS = "dungeon"                       # 共享配置命名空间（tasks.
 # task_config 叠加注入本任务 templates）；battle_flag 同理存 shared。由 _load_flags 统一读入）。
 # ⚠ 拓印资产（tuoying_title/upload/todo 模板 + tuoying_area）**不在本表**：由 core.tuoying_flow.TuoyingFlow
 #   运行时直接读 tasks.tuoying（「工具」页「拓印」标定，见 TUOYING_TPL_KEYS），所有副本/宝图共用同一份。
-# 顺序按操作流程走，并作为标定向导里模板画廊的展示顺序（clock/battle_flag/join_button 已不在画廊，被 shared 取代）：
+# 顺序按操作流程走，并作为标定向导里模板画廊的展示顺序（clock/battle_flag 已不在画廊，被 shared 取代）：
 #   卡片(普通/侠士) → 选择副本 → 侠士区标签页(侠士进副本前) → 进入 → 队员准备按钮(侠士) → 准备弹窗标志(可选) → 跳过/进入战斗/新版跳过。
 # 副本结束判定已改为右侧任务栏区域 OCR 识别「完成」，不再用 settlement 结算界面模板。
-# 「参加」按钮已统一到公共标定 join_button（tasks.shared，task_config 叠加注入同键），不再占用本表 join。
+# 活动列表「参加」按钮优先用公共模板 join_button 匹配（base.Task._find_join_on_row），未标定/未命中走 OCR（_find_join_ocr）兜底。
 SHARED_TPL_KEYS = ["entry_common", "entry_xiashi", "select",
                    "xiashi_tab", "enter_dungeon", "ready", "ready_popup",
                    "skip", "skip_new", "clock", "enter",
-                   "battle_flag", "join_button"]
+                   "battle_flag"]
 
 # 标定向导/就绪判据用的共享标定 spec（一次标定所有副本）
 DUNGEON_CALIBRATION = {
@@ -94,7 +94,7 @@ DUNGEON_CALIBRATION = {
         ("entry_xiashi", "侠士副本卡片", "活动列表里侠士副本的那张卡片——侠士副本共用；可选项：侠士本优先用" 
                                        "它找卡，找不到/没标定时用「普通副本卡」兜底（两者参加后寻路到同一 NPC）",
          True),
-        # 「参加」按钮已统一到「任务配置」页「全局共享标定」卡（join_button），这里不再单列，旧标定自动迁移
+        # 活动卡片右侧「参加」按钮优先用公共模板 join_button 匹配，未标定/未命中走 OCR 兜底
         ("select", "选择副本按钮", "「选择副本」对话框里的按钮（所有副本共用）"),
         ("xiashi_tab", "侠士区标签页", "「选择副本」里的「侠士区」标签页，侠士副本先进副本前先点到它（仅侠士用）"),
         ("enter_dungeon", "「进入」按钮", "选择副本对话框里的「进入」按钮（普通/侠士两标签区共用）"),
@@ -208,18 +208,14 @@ class DungeonBaseTask(TuoyingFlow, Task):
         clock_path = templates.get("clock")
         if not clock_path or vision.load_template(clock_path) is None:
             problems.append("『小闹钟(寻路)』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（副本/抓鬼共用）")
-        # 「参加」按钮已统一迁「任务配置」页「全局共享标定」卡（tasks.shared.join_button，task_config 叠加注入），
-        # 所有副本找卡片后点它参加，必标。
-        join_path = templates.get("join_button")
-        if not join_path or vision.load_template(join_path) is None:
-            problems.append("『参加按钮』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（全任务共用）")
         # 卡片模板的类型专属校验（侠士本：普通卡/侠士卡至少其一）已由 _card_template_problems 注入。
 
         if not ctx.hotkeys.get("open_activity"):
             problems.append("缺快捷键 open_activity（如 alt+c）—— 请在设置里填")
-        # 副本完成判定完全依赖 OCR（右侧任务栏区域认「完成」）：依赖缺失应明确拦截而不是静默降级。
+        # 副本完成判定与活动列表「参加」按钮都依赖 OCR：依赖缺失应明确拦截而不是静默降级。
         if not ocr_mod.is_available():
-            problems.append("OCR 依赖不可用（需 rapidocr + onnxruntime）—— 无法用右侧任务栏区域识别『完成』结束判定")
+            problems.append("OCR 依赖不可用（需 rapidocr + onnxruntime）—— 无法用右侧任务栏区域识别『完成』"
+                            "或用活动列表 OCR 识别『参加』")
         if not skip_team:
             if not ctx.hotkeys.get("open_team"):
                 problems.append("缺快捷键 open_team（如 alt+t）—— 组队要用")
@@ -985,10 +981,11 @@ class DungeonBaseTask(TuoyingFlow, Task):
                 rec["_join_warned"] = True
                 if done_seen is not None:
                     ctx.log("同屏既有「完成」卡、又有卡片未识别到「参加/完成」（已自动微滚补全；"
-                            "检查公共标定 join_button/join_done 模板与阈值），原地重试，不直接判完成。",
+                            "OCR 识别「参加」失败请看日志/留证截图，完成标识检查公共标定 join_done 模板与阈值），"
+                            "原地重试，不直接判完成。",
                             level="warn")
                 else:
-                    ctx.log("认出卡片但「参加」按钮一直没出现（已自动微滚补全；检查公共标定 join_button 模板/阈值），原地重试。", level="warn")
+                    ctx.log("认出卡片但「参加」按钮一直没识别到（已自动微滚补全；OCR 识别「参加」失败请看日志/留证截图），原地重试。", level="warn")
             return scan.STAY, None
 
         res = scan.scroll_search(
@@ -1052,8 +1049,6 @@ class DungeonBaseTask(TuoyingFlow, Task):
 
     def _dry_run_selfcheck(self, ctx, assignments, regions, threshold):
         cap_keys = [(k, label) for (k, label, _d, *_x) in DUNGEON_CALIBRATION["templates"]]
-        # 「参加」按钮已迁公共标定 join_button（不在 DUNGEON_CALIBRATION 画廊），演练仍想看到它命中，故补上
-        cap_keys.append(("join_button", "参加按钮"))
         multi = ctx.cfg.get("targets", {}).get("multi", False)
         switch_delay = ctx.cfg.get("targets", {}).get("switch_delay_sec", 0.15)
         while not ctx.should_stop():
@@ -1112,16 +1107,6 @@ class DungeonBaseTask(TuoyingFlow, Task):
         if m is None:
             return None
         return (scene_rect[0] + m[0], scene_rect[1] + m[1], m[2])
-
-    def _find_join_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop):
-        """统一实现见 base.Task._find_join_in_column（整列枚举取距离卡片行最近那枚「进入」）。
-        副本卡在此传 max_follow_cap：认出的卡片那行若没有匹配上的「进入/参加」，宁可微滚重找，
-        也绝不把隔壁行按钮（例如运镖卡的「参加」，曾 d=65 被稀疏列容差放行而进错活动）当目标——
-        本任务卡片的「参加」从不该指向其它行。"""
-        return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
-                                         self.flags.get("join_button"),
-                                         self.flags.get(self._card_key()),
-                                         max_follow_cap=self._join_row_half(ctx, loop))
 
 
 class XiashiDungeonTask(DungeonBaseTask):

@@ -12,7 +12,11 @@
 对外入口：
   is_available()                     —— 依赖/模型是否就绪（preflight 用，便宜）
   read_prices(scene_bgr, min_conf)   —— [(价格, 行中心y, 置信度), ...]
-  read_texts(scene_bgr, min_conf)    —— [(原文, 置信度, 行中心y), ...]（通用中文短词）
+  read_text_boxes(scene_bgr, min_conf) —— [(原文, 置信度, 中心x, 中心y), ...]（通用中文短词）
+  find_text_boxes(scene_bgr, keyword, min_conf, exact=True) —— 定位匹配关键词的文字框
+  read_line_texts(scene_bgr, min_conf) —— [(原文, 置信度), ...]（整图当一行直接送 rec，跳过二值化/切行）
+  find_line_text(scene_bgr, keyword, min_conf, exact=True) —— 直接按整图识别并匹配关键词
+  read_texts(scene_bgr, min_conf)    —— [(原文, 置信度, 行中心y), ...]（兼容旧调用）
   contains_text(scene_bgr, keyword)  —— (是否命中, 命中行详情)，用于「通关」这类文字判定
   diagnose_region(...)               —— 读价失败时的诊断图与中间量
 """
@@ -77,13 +81,8 @@ def _binarize(gray):
     return bw, 0.002 <= ratio <= 0.6
 
 
-def _row_bands(bw, min_h=6, gap_merge=4):
-    """横向投影找文字行：返回 [(y0, y1), ...]（含端点）。
-
-    价格列的行间距远大于字内空隙；字内偶有断层（如「1」的冠部）用 gap_merge 合并。
-    连通域噪点（逗号/小点）先按面积和高度剔掉，避免它们单独撑出一条伪行；
-    紧贴裁剪区左右边的细竖线（窗口/面板边框）不是文字，且会纵向桥接相邻文字行，一并剔掉。
-    """
+def _clean_ink(bw, min_h=6):
+    """剔掉连通域噪点（逗号/小点/紧贴左右边的细竖线），返回只保留文字墨迹的二值图。"""
     n, _lab, stats, _cent = cv2.connectedComponentsWithStats(bw, 8)
     clean = np.zeros_like(bw)
     bw_h, bw_w = bw.shape[:2]
@@ -94,6 +93,17 @@ def _row_bands(bw, min_h=6, gap_merge=4):
         if w <= 2 and (x <= 1 or x + w >= bw_w - 1):
             continue
         clean[y:y + h, x:x + w] = 255
+    return clean
+
+
+def _row_bands(bw, min_h=6, gap_merge=4):
+    """横向投影找文字行：返回 [(y0, y1), ...]（含端点）。
+
+    价格列的行间距远大于字内空隙；字内偶有断层（如「1」的冠部）用 gap_merge 合并。
+    连通域噪点（逗号/小点）先按面积和高度剔掉，避免它们单独撑出一条伪行；
+    紧贴裁剪区左右边的细竖线（窗口/面板边框）不是文字，且会纵向桥接相邻文字行，一并剔掉。
+    """
+    clean = _clean_ink(bw, min_h=min_h)
     proj = (clean > 0).sum(axis=1)
     bands, start = [], None
     for y, on in enumerate(proj > 0):
@@ -125,20 +135,31 @@ def _row_bands(bw, min_h=6, gap_merge=4):
 
 def _row_crop(scene_bgr, bw, band, pad=3, target_h=40):
     """按一条文字行的前景包围盒做紧贴裁剪并放大到 target_h，返回 (裁剪图, 行中心y)。"""
+    crop, _cx, cy = _row_crop_box(scene_bgr, bw, band, pad=pad, target_h=target_h)
+    return crop, cy
+
+
+def _row_crop_box(scene_bgr, bw, band, pad=3, target_h=40, clean=None):
+    """按一条文字行的前景包围盒做紧贴裁剪并放大到 target_h。
+
+    返回 (裁剪图, 中心x, 中心y)：cx/cy 是前景墨迹包围盒在 scene_bgr 局部坐标里的中心；
+    裁剪图为空/无前景时返回 (None, None, None)。"""
     y0, y1 = band
-    ys, xs = np.where(bw[y0:y1 + 1] > 0)
+    mask = clean if clean is not None else _clean_ink(bw)
+    ys, xs = np.where(mask[y0:y1 + 1] > 0)
     if len(xs) == 0:
-        return None, None
+        return None, None, None
     x0, x1 = int(xs.min()), int(xs.max())
+    iy0, iy1 = y0 + int(ys.min()), y0 + int(ys.max())
     h, w = scene_bgr.shape[:2]
     left, right = max(0, x0 - pad), min(w, x1 + 1 + pad)
-    top, bottom = max(0, y0 - pad), min(h, y1 + 1 + pad)
+    top, bottom = max(0, iy0 - pad), min(h, iy1 + 1 + pad)
     crop = scene_bgr[top:bottom, left:right]
     if crop.size == 0:
-        return None, None
+        return None, None, None
     scale = max(1.0, float(target_h) / crop.shape[0])
     crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    return crop, (y0 + y1) / 2.0
+    return crop, (x0 + x1) / 2.0, (iy0 + iy1) / 2.0
 
 
 def parse_price(text):
@@ -209,11 +230,12 @@ def _norm_text(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text))).lower()
 
 
-def read_texts(scene_bgr, min_conf=0.0):
-    """按行识别文本：返回 [(原文, 置信度, 行中心y), ...]。
+def read_text_boxes(scene_bgr, min_conf=0.0):
+    """按行识别文本并返回每行墨迹框中心：[(原文, 置信度, 中心x, 中心y), ...]。
 
-    与 read_prices 共用二值化/切行/裁剪，但不做数字解析——中文短词（如任务栏「通关」）
-    也走同一套 RapidOCR 单例，典型一行约 17ms。"""
+    与 read_prices 共用二值化/切行/裁剪，但不做数字解析——中文短词（如任务栏「通关」、
+    活动卡片「参加」）也走同一套 RapidOCR 单例，典型一行约 17ms。cx/cy 为 scene_bgr
+    局部坐标下的前景墨迹包围盒中心（不是裁剪放大后图像的中心）。"""
     if scene_bgr is None or scene_bgr.size == 0:
         return []
     gray = cv2.cvtColor(scene_bgr, cv2.COLOR_BGR2GRAY)
@@ -223,10 +245,11 @@ def read_texts(scene_bgr, min_conf=0.0):
     bands = _row_bands(bw)
     if not bands:
         return []
+    clean = _clean_ink(bw)
     engine = get_engine()
     out = []
     for band in bands:
-        crop, cy = _row_crop(scene_bgr, bw, band)
+        crop, cx, cy = _row_crop_box(scene_bgr, bw, band, clean=clean)
         if crop is None:
             continue
         try:
@@ -238,8 +261,77 @@ def read_texts(scene_bgr, min_conf=0.0):
         score = float(res.scores[0])
         if score < min_conf:
             continue
-        out.append((str(res.txts[0]), score, cy))
+        out.append((str(res.txts[0]), score, cx, cy))
     return out
+
+
+def find_text_boxes(scene_bgr, keyword, min_conf=0.6, exact=True):
+    """在图中按行 OCR 找含 keyword 的文字框，返回 [(原文, 置信度, 中心x, 中心y), ...]。
+
+    匹配前做 NFKC + 去空白；exact=True 要求归一化后整行完全等于关键词（活动列表
+    按钮区里精确认「参加」，避免「已参加/参加活动」类文字误命中），False 为子串匹配。"""
+    key = _norm_text(keyword)
+    if not key:
+        return []
+    out = []
+    for text, score, cx, cy in read_text_boxes(scene_bgr, min_conf=min_conf):
+        norm = _norm_text(text)
+        if (norm == key) if exact else (key in norm):
+            out.append((text, score, cx, cy))
+    return out
+
+
+def read_line_texts(scene_bgr, min_conf=0.0, target_h=40):
+    """把整张图当一行文字直接送 rec 模型（不做二值化/切行/连通域）。
+
+    适合已按固定几何裁好的窄横条（如活动卡片右侧「参加」按钮区）：背景亮度/颜色
+    怎么变都不影响识别。只把高度等比放大到 target_h（不缩小）后调一次模型。
+    返回 [(原文, 置信度), ...]（通常一条），过滤低于 min_conf 的结果。"""
+    if scene_bgr is None or scene_bgr.size == 0:
+        return []
+    crop = scene_bgr
+    h = int(crop.shape[0])
+    if h > 0:
+        scale = max(1.0, float(target_h) / float(h))
+        if scale > 1.0:
+            crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    engine = get_engine()
+    res = engine(crop)
+    if not res:
+        return []
+    txts = getattr(res, "txts", None) or []
+    scores = getattr(res, "scores", None) or []
+    out = []
+    for i, text in enumerate(txts):
+        try:
+            score = float(scores[i])
+        except (IndexError, TypeError, ValueError):
+            score = 0.0
+        if score < min_conf:
+            continue
+        out.append((str(text), score))
+    return out
+
+
+def find_line_text(scene_bgr, keyword, min_conf=0.6, exact=True, target_h=40):
+    """整图直接识别并匹配 keyword，返回 [(原文, 置信度), ...]。
+
+    匹配前做 NFKC + 去空白；exact=True 要求归一化后整行完全等于关键词（「参加」按钮
+    区域里防「已参加/参加活动」误命中），False 为子串匹配。"""
+    key = _norm_text(keyword)
+    if not key:
+        return []
+    out = []
+    for text, score in read_line_texts(scene_bgr, min_conf=min_conf, target_h=target_h):
+        norm = _norm_text(text)
+        if (norm == key) if exact else (key in norm):
+            out.append((text, score))
+    return out
+
+
+def read_texts(scene_bgr, min_conf=0.0):
+    """按行识别文本：返回 [(原文, 置信度, 行中心y), ...]（兼容旧调用，内部复用 read_text_boxes）。"""
+    return [(text, score, cy) for text, score, _cx, cy in read_text_boxes(scene_bgr, min_conf=min_conf)]
 
 
 def contains_text(scene_bgr, keyword, min_conf=0.6):

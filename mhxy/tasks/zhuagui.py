@@ -47,6 +47,7 @@ import time
 
 from ..core import scan
 from ..core import vision
+from ..core import ocr as ocr_mod
 from ..core import window as win_mod
 from ..core.config import CAPTURES_DIR, GG_NEXT_TPL_KEY
 from ..core.teaming import (TeamFormation, TEAM_REQUIRED_REGIONS, TEAM_REQUIRED_TEMPLATES)
@@ -56,10 +57,11 @@ from .base import Task, register
 # 抓鬼自身模板键（gg_ 前缀=抓鬼，存盘 templates/tm_gg_*.png，避免与别的任务同名互相覆盖）。
 # 取任务条目寻路的图标（曾叫 gg_nav）= 任务栏的「小闹钟」（clock），已迁「任务配置」页全局共享标定、
 # 由 task_config 叠加进本任务 templates（见 SHARED_TPL_KEYS）；旧 gg_nav 值仅作兼容读取兜底。
-# gg_next（确定按钮）/ gg_cancel（提醒弹窗取消）/ join_button（参加按钮）同样已迁公共标定（tasks.shared，
+# gg_next（确定按钮）/ gg_cancel（提醒弹窗取消）同样已迁公共标定（tasks.shared，
 # 见 SHARED_TPL_KEYS），仍由 task_config 注入，故下面照读不误；旧值由对应一次性迁移搬到 shared。
+# 活动列表「参加」按钮优先用公共模板 join_button 在条目所属列内匹配，未标定或未命中时走 OCR 兜底。
 _FLAG_KEYS = ["gg_entry", "gg_claim", "clock", "gg_next", "gg_cancel", "gg_finish_cancel",
-              "gg_continue_popup", "double_point_popup", "battle_flag", "join_button"]
+              "gg_continue_popup", "double_point_popup", "battle_flag"]
 # battle_flag=公共标定(可选)：判「是否已进战」用，见文件头两层超时。
 # gg_continue_popup=抓鬼页私有(必标)：认「是否继续」弹窗标识判定本轮结束；绕过 preflight 未标时退回以 gg_next 出现为信号。
 # double_point_popup=抓鬼页私有(可选)：认「补充双倍点」弹窗，认出后点公共 gg_next 确定。
@@ -81,7 +83,7 @@ class ZhuaguiTask(Task):
         ],
         "templates": [
             ("gg_entry", "活动卡片入口", "活动列表里「抓鬼」那张卡片，框图标+文字、要独特"),
-            # 「参加」按钮已统一到「任务配置」页「全局共享标定」卡（join_button），这里不再单列，旧 gg_join 自动迁移
+            # 活动卡片右侧「参加」按钮优先用公共模板 join_button 匹配，未标定/未命中走 OCR 兜底
             ("gg_claim", "领取抓鬼任务按钮", "自动寻路到任务 NPC 后对话框里那个「领取抓鬼任务」按钮；每轮都要点它领当前轮任务（第 1 轮与点「确定」寻路回 NPC 后都点）"),
             ("gg_continue_popup", "是否继续弹窗标识", "每轮战斗全部打完后弹出的「是否继续」提示框上独有的一块画面元素（标题/图标等，一小块即可，不要框「确定」按钮本身）。识别到它即判定本轮结束，再按轮数决定点「确定」开始下一轮或点「取消」结束抓鬼。"),
             ("double_point_popup", "补充双倍点弹窗标识", "(可选)战斗间隙/脱战后游戏弹出的「补充双倍点」提示框上独有的一块画面元素（标题/图标等，一小块即可）。认出它会点公共「确定」(gg_next) 关掉继续；脱战后还会轮询所有号的窗口各检查一遍。不能只凭通用「确定」触发（它也是「是否继续」的按钮），故需这个专属标识。", True),
@@ -137,11 +139,8 @@ class ZhuaguiTask(Task):
             p = templates.get(tk)
             if not p or vision.load_template(p) is None:
                 problems.append(f"抓鬼模板『{tk}』缺失或加载失败 —— 请在本页「标定」里框选裁图")
-        # 「参加」按钮已统一迁「任务配置」页「全局共享标定」卡（tasks.shared.join_button，task_config 叠加注入），
-        # 抓鬼找卡片后点它参加，必标（旧 gg_join 自动迁移）。
-        join_path = templates.get("join_button")
-        if not join_path or vision.load_template(join_path) is None:
-            problems.append("『参加按钮』未标定 —— 请到「任务配置」页「全局共享标定」卡框选（全任务共用）")
+        if not ocr_mod.is_available():
+            problems.append("OCR 依赖不可用（rapidocr / onnxruntime）—— 活动列表「参加」OCR 兜底需要它，请安装依赖")
         # 点任务条目寻路 = 点任务栏「小闹钟」：已迁「任务配置」页「全局共享标定」卡（tasks.shared，
         # task_config 叠加进本任务 templates）。gg_nav 是旧标定位（曾在抓鬼页标），保留兼容读取。
         nav_path = templates.get("clock") or templates.get("gg_nav")
@@ -620,7 +619,7 @@ class ZhuaguiTask(Task):
             if r != "nudged":
                 if not rec["_join_warned"]:
                     rec["_join_warned"] = True
-                    ctx.log("认出卡片但「参加」按钮一直没出现（已自动微滚补全；检查公共标定 join_button 模板/阈值），原地重试。", level="warn")
+                    ctx.log("认出卡片但「参加」按钮一直没识别到（已自动微滚补全；OCR 识别「参加」失败请看日志/留证截图），原地重试。", level="warn")
             return scan.STAY, None
 
         res = scan.scroll_search(
@@ -682,9 +681,10 @@ class ZhuaguiTask(Task):
             if scene is None:
                 return
             fname = (time.strftime("%Y%m%d_%H%M%S") + "_zhuagui_entry_not_found.png")
-            ok = vision.save_image(str(CAPTURES_DIR / fname), scene)
+            raw = str(CAPTURES_DIR / fname)
+            ok = vision.save_image(raw, scene)
             if ok:
-                ctx.log(f"已留证队长号活动列表画面：{CAPTURES_DIR / fname}。", level="warn")
+                ctx.log(f"已留证队长号活动列表画面：{vision.dated_path(raw)}。", level="warn")
         except Exception:
             pass
 
@@ -834,11 +834,3 @@ class ZhuaguiTask(Task):
         if m is None:
             return None
         return (scene_rect[0] + m[0], scene_rect[1] + m[1], m[2])
-
-    def _find_join_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop):
-        """统一实现见 base.Task._find_join_in_column（整列枚举取距离卡片行最近那枚「参加」）。
-        抓鬼卡片为 gg_entry；参加按钮用公共标定 join_button。"""
-        return self._find_join_in_column(ctx, list_region, entry_screen_xy, threshold, loop,
-                                         self.flags.get("join_button"),
-                                         self.flags.get("gg_entry"),
-                                         max_follow_cap=self._join_row_half(ctx, loop))

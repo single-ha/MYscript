@@ -109,10 +109,12 @@ MP_POTION_TPL_KEY = "mp_potion"
 # 红/蓝补充守卫开背包后要找的药水键（顺序即处理顺序）
 HPMP_POTION_TPL_KEYS = (HP_POTION_TPL_KEY, MP_POTION_TPL_KEY)
 # 全任务通用的活动卡片「参加」按钮（存 tasks.shared.templates.join_button，在「任务配置」页
-# 「全局共享标定」卡里标定）：原来每个任务各标一份（运镖 escort_join / 宝图 flag_join / 抓鬼 gg_join /
-# 秘境 sr_join / 三界 qq_join / 鉴赏 appr_join / 副本 join / 周常 join），其实是同一个按钮，
-# 2026-11-04 统一迁到公共标定，标一次全任务通用。进 SHARED_TPL_KEYS：task_config 把它叠加进
-# 各任务 templates，各任务统一以键 join_button 读；旧任务键由 _migrate_shared_join_button 搬走。
+# 「全局共享标定」卡里标定，可选）：找「参加」时优先用它在条目所属列内做模板匹配，未标定或
+# 未命中时用 OCR 识别「参加」兜底（tasks/base.py 的 _find_join_ocr）。原各任务各标一份
+# （运镖 escort_join / 宝图 flag_join / 抓鬼 gg_join / 秘境 sr_join / 三界 qq_join / 鉴赏 appr_join /
+# 副本 join / 周常 join），统一迁到公共标定、标一次全任务通用，旧任务键由
+# _migrate_shared_join_button 搬走。进 SHARED_TPL_KEYS 供 task_config 叠加；未标定不算缺项
+# （不列入 TASK_SHARED_TPL_REQ，OCR 兜底始终可用）。
 JOIN_BUTTON_TPL_KEY = "join_button"
 # 抓鬼「是否继续」弹窗的「确定」按钮（存 tasks.shared.templates.gg_next，在「任务配置」页「全局共享标定」
 # 卡里标定）：每场战斗打完弹「是否继续」，点它自动寻路回任务 NPC 领下一轮（最后一轮不点）；它也是抓鬼
@@ -162,7 +164,7 @@ def tpl_paths(value):
     return [str(value)]
 
 # 周常（门派闯关/海底世界/迷魂塔）per-task 模板键都是通用的
-# card/join/confirm/enter/claim_task，若只按键名落盘 templates/tm_<key>.png 会让三任务共用
+# card/confirm/enter/claim_task，若只按键名落盘 templates/tm_<key>.png 会让三任务共用
 # 同一个文件、互相覆盖（尤其 card/confirm 各活动图样不同）。故这些任务的模板文件
 # 按任务名加前缀 templates/tm_<task>_<key>.png（见 task_template_rel）。
 # dungeon 等其它任务键名已自带前缀或本就该跨副本共用，不在此列。
@@ -194,19 +196,18 @@ TASK_SHARED_REQ = {
 
 # 各任务「就绪判定」还要查的共享模板键（tasks.shared.templates，同 TASK_SHARED_REQ 的语义，只是模板）。
 # 战斗标识（运镖/宝图必标）、小闹钟（刷副本/抓鬼必标）、挖宝「使用」按钮（宝图必标）、抓鬼「确定」按钮
-# （gg_next）与全任务通用「参加」按钮（join_button）都已从各任务自身 CALIBRATION 移走、移到「任务配置」页
-# 「全局共享标定」卡统一标定。抓鬼的「提醒弹窗取消」(gg_cancel) 是可选项，不列入必需。dungeon 指共享 tasks.dungeon 命名空间。
+# （gg_next）都已从各任务自身 CALIBRATION 移走、移到「任务配置」页「全局共享标定」卡统一标定。
+# 全任务通用「参加」按钮（join_button）恢复为**可选**：模板未标定或未命中时 OCR 兜底始终可用，
+# 故不列入必需，避免缺模板就拦截启动。抓鬼的「提醒弹窗取消」(gg_cancel) 同样可选、不列入必需。
+# dungeon 指共享 tasks.dungeon 命名空间。
 TASK_SHARED_TPL_REQ = {
-    "escort": (BATTLE_FLAG_TPL_KEY, JOIN_BUTTON_TPL_KEY),
-    "secret_realm": (JOIN_BUTTON_TPL_KEY,),
-    "sanjie": (JOIN_BUTTON_TPL_KEY,),
-    "appreciation": (JOIN_BUTTON_TPL_KEY,),
-    "treasure_map": (BATTLE_FLAG_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY, JOIN_BUTTON_TPL_KEY),
-    "dungeon": (CLOCK_TPL_KEY, JOIN_BUTTON_TPL_KEY),
-    "zhuagui": (CLOCK_TPL_KEY, GG_NEXT_TPL_KEY, JOIN_BUTTON_TPL_KEY),
-    "sect_gate": (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, JOIN_BUTTON_TPL_KEY),
-    "underwater": (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, JOIN_BUTTON_TPL_KEY),
-    "maze_tower": (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, JOIN_BUTTON_TPL_KEY),
+    "escort": (BATTLE_FLAG_TPL_KEY,),
+    "treasure_map": (BATTLE_FLAG_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY),
+    "dungeon": (CLOCK_TPL_KEY,),
+    "zhuagui": (CLOCK_TPL_KEY, GG_NEXT_TPL_KEY),
+    "sect_gate": (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY),
+    "underwater": (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY),
+    "maze_tower": (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY),
 }
 
 # 所有只存 tasks.shared.regions 的区域键（calibrate_dialog 写入路由 / _save 剥离用）：
@@ -220,7 +221,7 @@ def _mk_dungeon_shared():
     整体存入 tasks.dungeon（同块还含勾选 selected 与运行时 enter_target）。
     模板键含义：
       entry_common / entry_xiashi  活动列表里的普通/侠士副本卡片
-      join / select                参加按钮 / 选择副本对话框按钮
+      select                       选择副本对话框按钮（「参加」优先公共模板 join_button、未命中走 OCR 兜底，无需单标）
       skip / clock / enter         跳过剧情 / 小闹钟(寻路) / 进入战斗按钮
 enter_dungeon                选择副本对话框里的「进入」按钮（普通/侠士两标签区共用）
       xiashi_tab                   侠士进副本前先点的「侠士区」标签页
@@ -285,8 +286,7 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
         "templates": {
             "entry_common": None,    # 活动列表里的普通副本卡片
             "entry_xiashi": None,    # 活动列表里的侠士副本卡片
-            # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS +
-            # _migrate_shared_join_button），旧 tasks.dungeon.join 自动搬走、无需重标。
+            # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 join 键由迁移清掉）。
             "select": None,          # 对话框「选择副本」按钮
             "skip": None,            # 「跳过剧情」按钮（每轮先点它，也用来判上一场打完）
             "skip_new": None,        # 新版「跳过剧情」按钮（新版副本的跳过剧情，共用，备用）
@@ -364,7 +364,8 @@ def _mk_weekly():
     多人任务：先自动组队（复用共享 tasks.teaming，勾「已组队」跳过），组好后只驱动队长窗口。
     中止（立即停）：活动列表整段翻完无卡片 / 认出卡片连确认多次都没「参加」/ NPC「参加活动」按钮超时 /
     点完确认后 enter_wait_sec 内出不了任务迹象。总时限 time_limit_min（默认60，0=不限）兜底。
-    模板：card/join/confirm/enter 在本任务命名空间标定；battle_flag/clock/活动列表区 走「任务配置」页全局共享标定。"""
+    模板：card/confirm/enter 在本任务命名空间标定；battle_flag/clock/活动列表区 走「任务配置」页全局共享标定；
+    活动列表「参加」按钮优先公共模板 join_button，未标定或未命中走 OCR 兜底。"""
     return {
         "loop": {
             "match_threshold": 0.9,       # 兼容旧调用点；实际值由顶层 cfg["match_threshold"] 统一注入（见 task_config）
@@ -692,8 +693,7 @@ DEFAULT_CONFIG = {
                                              #   叠加注入，见 SHARED_TPL_KEYS），此键仅兼容旧配置读取
                 "treasure_item": None,       # 背包里藏宝图道具图标（双击用图靠它定位）
                 "flag_bag_arrange": None     # 背包「整理」按钮（可选：回开背包确认前点一下让道具归位）
-                # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS +
-                # _migrate_shared_join_button），旧 flag_join 自动搬走、无需重标。
+                # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 flag_join 键由迁移清掉）。
             }
         },
 
@@ -728,7 +728,7 @@ DEFAULT_CONFIG = {
             },
             "templates": {               # 状态标志模板路径（标定向导裁图写入，tm_ 前缀）
                 "escort_entry": None,    # 活动列表里「运镖」条目
-                # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS），旧 escort_join 自动迁移
+                # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 escort_join 键由迁移清掉）。
                 "escort_silver": None,   # 对话框「押送普通镖银」按钮
                 "escort_confirm": None,  # 点押送后再弹出的「确认」按钮
                 "escort_ongoing": None   # 运镖途中常驻的「运镖中」标志（在=还在运镖、不停）
@@ -776,7 +776,7 @@ DEFAULT_CONFIG = {
             },
             "templates": {               # 状态标志模板路径（标定向导裁图写入，tm_ 前缀）
                 "sr_entry": None,            # 活动列表里要点「参加」的那张卡片
-                # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS），旧 sr_join 自动迁移
+                # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 sr_join 键由迁移清掉）。
                 "sr_select": None,           # 对话框里「秘境降妖」选项
                 "sr_dungeon_enter": None,    # 「选择副本」界面左下角的「进入」按钮（可选）
                 "sr_confirm": None,          # 「确定」按钮
@@ -815,7 +815,7 @@ DEFAULT_CONFIG = {
             },
             "templates": {               # 状态标志模板路径（标定向导裁图写入，tm_ 前缀）
                 "qq_entry": None,            # 活动列表里要点「参加」的那张卡片
-                # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS），旧 qq_join 自动迁移
+                # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 qq_join 键由迁移清掉）。
                 "qq_option": None,           # 答题界面里任意一个选项按钮（脚本点它作答本道题）
                 "qq_done": None,             # 答题「完成」标志（今日已答完/次数用完等字样），识别到即停
                 "qq_close": None             # 答题结束后的「关闭」按钮（可选）
@@ -852,7 +852,7 @@ DEFAULT_CONFIG = {
             },
             "templates": {               # 状态标志模板路径（标定向导裁图写入，tm_ 前缀）
                 "appr_entry": None,          # 活动列表里要点「参加」的那张「趣味鉴赏」卡片
-                # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS），旧 appr_join 自动迁移
+                # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 appr_join 键由迁移清掉）。
                 "appr_heart": None           # 鉴赏界面里要点击的「心形图案」（没它就在图文列表区域滚动找）
             }
         },
@@ -899,7 +899,7 @@ DEFAULT_CONFIG = {
             },
             "templates": {               # 状态标志模板路径（标定向导裁图写入，tm_ 前缀）
                 "gg_entry": None,            # 活动列表里「抓鬼」那张卡片
-                # 「参加」按钮统一用公共标定 join_button（tasks.shared，见 SHARED_TPL_KEYS），旧 gg_join 自动迁移
+                # 活动列表「参加」优先公共模板 join_button（可选）、未命中走 OCR 兜底（旧 gg_join 键由迁移清掉）。
                 "gg_claim": None,            # 寻路到任务 NPC 后「领取抓鬼任务」按钮（每轮点它领当前轮）
                 "gg_continue_popup": None,   # 「是否继续」弹窗标识（每轮战斗全打完弹出）：认出即判本轮结束，
                                              #   再决定点「确定」开下一轮 / 点「取消」收尾（抓鬼私有标定）
@@ -915,7 +915,7 @@ DEFAULT_CONFIG = {
         },
 
         # ---- 周常三任务（门派闯关 / 海底世界 / 迷魂塔）：多人·自动组队·队长跑两阶段循环 ----
-        #   三个流程骨架相同（见 _mk_weekly docstring），各自命名空间标定 card/join/confirm/enter；
+        #   三个流程骨架相同（见 _mk_weekly docstring），各自命名空间标定 card/confirm/enter；
         #   battle_flag / clock / 活动列表区 走「任务配置」页全局共享标定（tasks.shared 叠加注入）。
         "sect_gate": _mk_weekly(),
         "underwater": _mk_weekly(),
@@ -935,7 +935,7 @@ DEFAULT_CONFIG = {
 "templates": {               # 跨任务共享模板，统一在「任务配置」页「全局共享标定」卡标定一次：
                 "battle_flag": None,     #   战斗界面标志（运镖/宝图必标，秘境仅日志诊断）
                 "clock": None,           #   小闹钟(寻路)（刷副本/抓鬼必标，点它寻路到当前目标）
-                "join_button": None,     #   「参加」按钮（全任务通用）：原各任务各自标一份（escort_join/flag_join/gg_join/sr_join/qq_join/appr_join/副本·周常 join），2026-11-04 统一迁此，标一次全通用
+                "join_button": None,     #   活动卡片右侧「参加」按钮（可选）：找「参加」优先在条目所属列内模板匹配，未标定/未命中走 OCR 兜底
                 "join_done": None,       #   活动卡片右侧「完成」标识（可选；认出卡片但无「参加」时用于判定今日已完成）
                 "shop_icon": None,       #   商城图标（可选，主界面判定用）
                 "activity_icon": None,   #   活动图标（可选，供后续界面判定复用）
@@ -1448,7 +1448,7 @@ def _migrate_dungeon_ocr_complete(cfg):
 def _migrate_weekly_scoped_tpl(cfg):
     """一次性迁移：把周常（门派闯关/海底世界/迷魂塔）per-task 模板从
     templates/tm_<key>.png 搬到带任务名前缀的 templates/tm_<task>_<key>.png，避免三任务
-    共用同名 key（card/join/confirm/enter/claim_task）时标定互相覆盖。旧图 best-effort 复制一份（谁最后
+    共用同名 key（card/confirm/enter/claim_task）时标定互相覆盖。旧图 best-effort 复制一份（谁最后
     标的谁对，其余需重标）。跳过 None 与共享叠加键（battle_flag/clock）。返回是否改动。"""
     tasks = cfg.get("tasks") or {}
     changed = False
@@ -1802,20 +1802,28 @@ def _migrate_shared_zhuagui_next(cfg):
 
 
 def _migrate_shared_join_button(cfg):
-    """全任务通用「参加」按钮标定迁「任务配置」页全局共享标定（tasks.shared.join_button）的一次性迁移
-    （2026-11-04）：原每个任务各标一份参加按钮——
-      运镖 escort_join / 宝图 flag_join / 抓鬼 gg_join / 秘境 sr_join / 三界 qq_join /
-      趣味鉴赏 appr_join / 刷副本 tasks.dungeon.join / 周常(门派闯关/海底世界/迷魂塔) join
-    ——其实是同一个按钮，现统一搬到 tasks.shared.templates.join_button。
+    """全任务通用「参加」按钮标定迁「任务配置」页全局共享标定（tasks.shared.templates.join_button）
+    并恢复旧指针的一次性迁移。
 
-    取【第一个标定了真指针】的旧值作为公共图（各任务图都是同一枚按钮的截图，谁标过就用谁），
-    随后清掉所有任务命名空间里的旧指针键。图片文件原地不动：非周常任务与 shared 的落盘路径
-    同为 templates/tm_<key>.png，shared 指向新键 tm_join_button.png 会与旧文件不同名——故把采用的
-    那张旧图 best-effort 复制成 templates/tm_join_button.png（原文件保留不删）；周常旧图带任务名前缀
-    （tm_<task>_join.png），同样复制一份。返回是否改动（改动由 load_config 存盘）。"""
+    历史：原每个任务各标一份参加按钮——运镖 escort_join / 宝图 flag_join / 抓鬼 gg_join /
+    秘境 sr_join / 三界 qq_join / 鉴赏 appr_join / 刷副本 tasks.dungeon.join / 周常 join；
+    2026-11-04 统一搬到 tasks.shared.templates.join_button。后来一度改成「全 OCR、不用模板」，
+    旧迁移 _migrate_drop_join_button 会把 join_button 从配置里清掉（磁盘旧图仍保留）；现在恢复为
+    「模板优先 + OCR 兜底」，故这里负责：
+      1) 若 tasks.shared.templates.join_button 缺失，优先取任一任务里的旧参加按钮真指针迁入
+         （并 best-effort 复制成 templates/tm_join_button.png）；
+      2) 若旧指针都已被清理，但磁盘 templates/tm_join_button.png 还在，则自动挂回该相对路径；
+      3) 清掉各任务命名空间里的旧参加按钮键及残留 join_button（共享键由 task_config 统一叠加）。
+    返回是否改动（改动由 load_config 存盘）。"""
     tasks = cfg.get("tasks") or {}
-    shared = tasks.get("shared") or {}
-    st = shared.setdefault("templates", {})
+    shared = tasks.get("shared")
+    if not isinstance(shared, dict):
+        shared = {}
+        tasks["shared"] = shared
+    st = shared.get("templates")
+    if not isinstance(st, dict):
+        st = {}
+        shared["templates"] = st
     # (任务命名空间, 旧参加按钮键)
     sources = [
         ("escort", "escort_join"),
@@ -1831,13 +1839,23 @@ def _migrate_shared_join_button(cfg):
     ]
     changed = False
     chosen = st.get(JOIN_BUTTON_TPL_KEY)
-    # 1) 找第一张已标定的旧图作为公共按钮图
+    # 1) 共享指针缺失：先从任一任务旧参加按钮键 / 任务内残留 join_button 捡回
     if not chosen:
         for ns, old_key in sources:
             tpl = (tasks.get(ns, {}) or {}).get("templates")
-            if isinstance(tpl, dict) and tpl.get(old_key):
-                chosen = tpl[old_key]
-                break
+            if isinstance(tpl, dict):
+                cand = tpl.get(old_key) or tpl.get(JOIN_BUTTON_TPL_KEY)
+                if cand:
+                    chosen = cand
+                    break
+        if not chosen:
+            for ns, tblock in tasks.items():
+                if ns == "shared" or not isinstance(tblock, dict):
+                    continue
+                tpl = tblock.get("templates")
+                if isinstance(tpl, dict) and tpl.get(JOIN_BUTTON_TPL_KEY):
+                    chosen = tpl.get(JOIN_BUTTON_TPL_KEY)
+                    break
         if chosen:
             # best-effort 复制成统一落盘文件 tm_join_button.png（不删旧文件，失败也照旧用指针）
             dst_rel = task_template_rel("shared", JOIN_BUTTON_TPL_KEY)
@@ -1851,16 +1869,31 @@ def _migrate_shared_join_button(cfg):
             except OSError:
                 chosen = chosen  # 复制失败就直接沿用旧指针，功能不丢
             st[JOIN_BUTTON_TPL_KEY] = chosen
-            shared["templates"] = st
             changed = True
-    # 2) 清掉各任务命名空间里的旧指针键（无论是否取到它）
+    # 2) 旧指针已被清理：磁盘 templates/tm_join_button.png 仍在则自动挂回
+    if not st.get(JOIN_BUTTON_TPL_KEY):
+        rel = task_template_rel("shared", JOIN_BUTTON_TPL_KEY)
+        if (PROJECT_ROOT / rel).exists():
+            st[JOIN_BUTTON_TPL_KEY] = rel
+            changed = True
+    # 3) 清掉各任务命名空间里的旧参加按钮键与残留 join_button（共享键统一由 task_config 叠加）
     for ns, old_key in sources:
         tblock = tasks.get(ns)
         if not isinstance(tblock, dict):
             continue
         tpl = tblock.get("templates")
-        if isinstance(tpl, dict) and old_key in tpl:
-            tpl.pop(old_key, None)
+        if not isinstance(tpl, dict):
+            continue
+        for k in (old_key, JOIN_BUTTON_TPL_KEY):
+            if k in tpl:
+                tpl.pop(k, None)
+                changed = True
+    for ns, tblock in tasks.items():
+        if ns == "shared" or not isinstance(tblock, dict):
+            continue
+        tpl = tblock.get("templates")
+        if isinstance(tpl, dict) and JOIN_BUTTON_TPL_KEY in tpl:
+            tpl.pop(JOIN_BUTTON_TPL_KEY, None)
             changed = True
     return changed
 

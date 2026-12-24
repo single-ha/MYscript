@@ -204,6 +204,7 @@
             "templates": {
                 "battle_flag": "templates/tm_battle_flag.png",
                 "clock": "templates/tm_clock.png",
+                "join_button": null,
                 "flag_next_map": "templates/tm_flag_next_map.png",
                 "shop_icon": "templates/tm_shop_icon.png",
                 "activity_icon": "templates/tm_activity_icon.png",
@@ -323,7 +324,6 @@
             },
             "templates": {
                 "flag_treasure_entry": "templates/tm_flag_treasure_entry.png",
-                "flag_join": "templates/tm_flag_join.png",
                 "flag_tingting": "templates/tm_flag_tingting.png",
                 "treasure_item": "templates/tm_treasure_item.png",
                 "flag_bag_arrange": "templates/tm_flag_bag_arrange.png"
@@ -365,7 +365,6 @@
             },
             "templates": {
                 "escort_entry": "templates/tm_escort_entry.png",
-                "escort_join": "templates/tm_escort_join.png",
                 "escort_silver": "templates/tm_escort_silver.png",
                 "escort_confirm": "templates/tm_escort_confirm.png",
                 "escort_ongoing": "templates/tm_escort_ongoing.png"
@@ -420,7 +419,6 @@
             },
             "templates": {
                 "sr_entry": "templates/tm_sr_entry.png",
-                "sr_join": "templates/tm_sr_join.png",
                 "sr_select": "templates/tm_sr_select.png",
                 "sr_dungeon_enter": "templates/tm_sr_dungeon_enter.png",
                 "sr_confirm": "templates/tm_sr_confirm.png",
@@ -634,7 +632,6 @@
             "templates": {
                 "entry_common": null,
                 "entry_xiashi": null,
-                "join": null,
                 "select": null,
                 "xiashi_tab": null,
                 "enter_dungeon": null,

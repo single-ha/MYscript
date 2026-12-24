@@ -23,6 +23,7 @@ from ..core import window as win_mod
 from ..core import rotation
 from ..core import recorder
 from ..core import scan
+from ..core import ocr as ocr_mod
 from ..core.config import (CAPTURES_DIR, ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY,
                           GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY,
                           HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY,
@@ -31,6 +32,23 @@ from ..core.config import (CAPTURES_DIR, ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB
 from ..core.input import CLICK_DELAY
 
 _REGISTRY = {}
+
+# 活动列表「参加」按钮 OCR 兜底默认参数（可被 loop.join_ocr_min_conf / join_ocr_x_range 覆盖）：
+# 只认卡片所属列右侧按钮区（列宽 0.72~1.0），避开左侧状态文字（如「活跃0/20」右缘约在 0.70）与
+# 卡片标题，再按卡片几何裁固定窄横条直接送 rec 模型精确匹配「参加」二字。
+JOIN_OCR_KEYWORD = "参加"
+JOIN_OCR_MIN_CONF = 0.6
+JOIN_OCR_X_RANGE = (0.72, 1.0)
+JOIN_OCR_WARN_COOLDOWN = 20.0
+# OCR 兜底只裁卡片中心附近一条固定窄横条直接送 rec 模型（跳过 Otsu/切行/连通域）：
+# 行带含大片卡片浅色背景（上排卡片还会带上邻排横幅），二值化偶发把亮背景/按钮面当整块前景切歪。
+# 按卡片几何直接裁条，背景亮度/颜色怎么变都不影响识别。实测「参加」按钮在卡片中下部：
+# 中心下移 0.12×卡高、半高 0.28×卡高（86 卡高时约 48px 高）4 个真实场景置信度均 0.99+，
+# 且能兼容各任务 entry 模板改为框左侧图标后的纵向偏移。未标卡片回退 dy=10、half=24。
+JOIN_OCR_BAND_DY_FRAC = 0.12
+JOIN_OCR_BAND_HALF_FRAC = 0.28
+JOIN_OCR_BAND_DY_FALLBACK = 10.0
+JOIN_OCR_BAND_HALF_FALLBACK = 24.0
 
 
 def register(cls):
@@ -910,14 +928,16 @@ class Task:
         return cols, w / cols
 
     def _find_join_ready(self, ctx, rec, list_region, entry_xy, threshold, loop, entry_tpl=None):
-        """找「参加」按钮。认出卡片但按钮没匹配上，最常见原因是卡片贴着列表区域上/下缘只露了半张、
-        按钮那半在裁剪线外（或按钮与条目中心有纵向错位、没进查找条带）。别猜精确几何：只要没找到
-        按钮，就朝「让被裁那半滚进来」的方向微滚一格再找（方向按条目在区域上/下半区粗判），返回
-        "nudged" 让调用方原地重试；卡片贴/裁在列表上下缘时先微滚把整张卡露全，再判共享模板
-        「完成标识」(join_done)（命中返回 "completed"）；连续微滚 nudge_max 次后仍
+        """找「参加」按钮（优先公共 join_button 模板在条目所属列内匹配；模板未标定或未命中时
+        用 OCR 兜底精确识别「参加」）。认出卡片但按钮没识别到，最常见原因是卡片贴着
+        列表区域上/下缘只露了半张、按钮那半在裁剪线外（或按钮与条目中心有纵向错位、没进查找条带）。
+        别猜精确几何：只要没找到按钮，就朝「让被裁那半滚进来」的方向微滚一格再找（方向按条目在
+        区域上/下半区粗判），返回 "nudged" 让调用方原地重试；卡片贴/裁在列表上下缘时先微滚把整张卡
+        露全，再判共享模板「完成标识」(join_done)（命中返回 "completed"）；连续微滚 nudge_max 次后仍
         「参加/完成」都找不到 → 留证截图(captures/)并返回 None 交由调用方告警一次+
         原地重试（scroll_search 的 STAY）。微滚计数记在 rec['_nudges']，命中/切到新屏即归零。
-        子类须已实现 _find_join_on_row。返回：命中=(x,y,score)；微滚过="nudged"；否则 None。"""
+        默认走 base.Task._find_join_on_row（模板优先 + OCR 兜底）；返回：命中=(x,y,score)；
+        微滚过="nudged"；否则 None。"""
         rec.setdefault("_join_warned", False)
         join = self._find_join_on_row(ctx, list_region, entry_xy, threshold, loop)
         if join is not None:
@@ -942,6 +962,176 @@ class Task:
         self._capture_join_unknown(ctx, list_region, entry_xy, loop)
         return None
 
+    @staticmethod
+    def _join_ocr_params(loop):
+        """OCR「参加」参数：(min_conf, x_range)；loop 可覆盖，非法值回退默认。"""
+        try:
+            min_conf = float(loop.get("join_ocr_min_conf", JOIN_OCR_MIN_CONF))
+        except (TypeError, ValueError):
+            min_conf = JOIN_OCR_MIN_CONF
+        x_range = JOIN_OCR_X_RANGE
+        xr = loop.get("join_ocr_x_range")
+        try:
+            if xr and len(xr) >= 2:
+                lo, hi = float(xr[0]), float(xr[1])
+                if 0.0 <= lo < hi <= 1.0:
+                    x_range = (lo, hi)
+        except (TypeError, ValueError):
+            pass
+        return min_conf, x_range
+
+    def _join_ocr_geom(self, ctx, scene, entry_screen_xy, rect, loop):
+        """计算 OCR 兜底找「参加」的 scene 局部几何：条目所在列 x0/x1、按钮区 bx0/bx1（列宽比例）、
+        本行带 ry0/ry1（卡片行中心 ± _join_row_half，用于距离判定/标注）、OCR 固定窄横条 oy0/oy1
+        （卡片中心下移 0.12×卡高、半高 0.28×卡高，覆盖不同 entry 模板的按钮纵向偏移；该条直接送
+        rec 模型，不再走 Otsu/切行）及卡片中心局部坐标。
+        scene 非法返回 None。"""
+        if scene is None or rect is None or getattr(scene, "shape", None) is None:
+            return None
+        if len(scene.shape) < 2:
+            return None
+        sh, sw = int(scene.shape[0]), int(scene.shape[1])
+        if sh < 1 or sw < 1:
+            return None
+        try:
+            rx, ry = int(rect[0]), int(rect[1])
+            ex_local = int(entry_screen_xy[0] - rx)
+            ey_local = int(entry_screen_xy[1] - ry)
+        except (TypeError, ValueError, IndexError):
+            return None
+        cols, col_w = self._activity_col_geom(ctx, sw, loop)
+        col_idx = min(cols - 1, max(0, int(ex_local // col_w))) if col_w else 0
+        x0 = max(0, int(round(col_idx * col_w)))
+        x1 = min(sw, int(round((col_idx + 1) * col_w)))
+        if x1 - x0 < 1:
+            return None
+        _min_conf, x_range = self._join_ocr_params(loop)
+        cw = float(x1 - x0)
+        bx0 = max(0, min(sw - 1, int(round(x0 + cw * float(x_range[0])))))
+        bx1 = max(bx0 + 1, min(sw, int(round(x0 + cw * float(x_range[1])))))
+        if bx1 - bx0 < 1:
+            return None
+        half = self._join_row_half(ctx, loop)
+        ry0 = max(0, int(round(ey_local - half)))
+        ry1 = min(sh - 1, int(round(ey_local + half)))
+        if ry1 < ry0:
+            return None
+        card = self._activity_card_size(ctx)
+        if card is not None:
+            card_h = float(card[1])
+            ocr_dy = card_h * JOIN_OCR_BAND_DY_FRAC
+            ocr_half = card_h * JOIN_OCR_BAND_HALF_FRAC
+        else:
+            ocr_dy = JOIN_OCR_BAND_DY_FALLBACK
+            ocr_half = JOIN_OCR_BAND_HALF_FALLBACK
+        ocr_half = max(12.0, min(half, ocr_half))
+        ocr_cy = ey_local + ocr_dy
+        oy0 = max(0, int(round(ocr_cy - ocr_half)))
+        oy1 = min(sh - 1, int(round(ocr_cy + ocr_half)))
+        if oy1 < oy0:
+            return None
+        return {
+            "x0": x0, "x1": x1, "bx0": bx0, "bx1": bx1,
+            "ry0": ry0, "ry1": ry1,
+            "oy0": oy0, "oy1": oy1,
+            "col_idx": col_idx, "cols": cols, "col_w": col_w,
+            "ex_local": ex_local, "ey_local": ey_local,
+            "scene_w": sw, "scene_h": sh,
+        }
+
+    @staticmethod
+    def _join_ocr_box_size(geom):
+        """诊断标注用的 OCR 文字框近似宽高（scene 局部像素）。"""
+        cw = max(1, int(geom.get("x1", 1)) - int(geom.get("x0", 0)))
+        rh = max(1, int(geom.get("ry1", 0)) - int(geom.get("ry0", 0)) + 1)
+        return (max(16, int(round(cw * 0.14))), max(10, int(round(rh * 0.16))))
+
+    def _find_join_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop):
+        """找「参加」：优先用公共标定模板 join_button 在条目所属列内匹配（命中须在本行带容差
+        内，防点到隔壁行）；模板未标定或未命中时，用 OCR 兜底（固定窄横条直接送 rec 识别）。
+        子类不必再覆写。"""
+        max_follow = self._join_row_half(ctx, loop)
+        tpl = self._shared_template(ctx, JOIN_BUTTON_TPL_KEY)
+        if tpl is not None:
+            hit = self._find_join_in_column(
+                ctx, list_region, entry_screen_xy, threshold, loop,
+                tpl, max_follow_cap=max_follow,
+                template_name=JOIN_BUTTON_TPL_KEY, label="参加",
+                warn_out_of_row=False, diag_on_miss=False,
+            )
+            if hit is not None:
+                return hit
+        return self._find_join_ocr(ctx, list_region, entry_screen_xy, loop,
+                                   max_follow_cap=max_follow)
+
+    def _warn_join_ocr_problem(self, ctx, list_region, entry_screen_xy, loop, reason):
+        """OCR 不可用/异常：告警约每 20s 一次并留证（captures/），返回 None 交由上层微滚/重试。"""
+        now = time.time()
+        if now - getattr(self, "_join_ocr_warn_ts", 0.0) < JOIN_OCR_WARN_COOLDOWN:
+            return
+        self._join_ocr_warn_ts = now
+        ctx.log(f"活动列表「参加」OCR 不可用/异常（{reason}），无法识别「参加」按钮；"
+                "请检查 OCR 依赖（rapidocr / onnxruntime）是否安装完整。", level="warn")
+        self._capture_join_unknown(ctx, list_region, entry_screen_xy, loop, force=True)
+
+    def _find_join_ocr(self, ctx, list_region, entry_screen_xy, loop, max_follow_cap=None):
+        """OCR 兜底识别「参加」：按卡片几何裁条目所在列右侧按钮区 + 固定窄横条，直接送 rec
+        模型精确匹配「参加」（跳过 Otsu/切行/连通域）→ 取条带中心作为点击点并转屏幕坐标。
+        仍校验距卡片行中心最近且在行带容差内；未命中走调试诊断，OCR 不可用/异常节流告警并留证。
+        命中返回屏幕 (x, y, score)，否则 None。"""
+        if not ocr_mod.is_available():
+            self._warn_join_ocr_problem(ctx, list_region, entry_screen_xy, loop, "OCR 依赖不可用")
+            return None
+        rect = (ctx.window.region_to_screen_rect(list_region)
+                if list_region else ctx.window.rect())
+        if rect is None:
+            return None
+        geom = None
+        cx = cy = 0.0
+        try:
+            scene = ctx.window.grab_screen(rect)
+            if scene is None:
+                return None
+            geom = self._join_ocr_geom(ctx, scene, entry_screen_xy, rect, loop)
+            if geom is None:
+                return None
+            crop = scene[geom["oy0"]:geom["oy1"] + 1, geom["bx0"]:geom["bx1"]]
+            if crop is None or crop.size == 0:
+                return None
+            min_conf, _x_range = self._join_ocr_params(loop)
+            hits = ocr_mod.find_line_text(crop, JOIN_OCR_KEYWORD,
+                                          min_conf=min_conf, exact=True)
+            cx = geom["bx0"] + (geom["bx1"] - geom["bx0"]) / 2.0
+            cy = geom["oy0"] + (geom["oy1"] - geom["oy0"] + 1) / 2.0
+        except Exception as e:
+            self._warn_join_ocr_problem(ctx, list_region, entry_screen_xy, loop, f"识别异常: {e}")
+            return None
+        accepted = []
+        for item in (hits or []):
+            try:
+                text = str(item[0])
+                score = float(item[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            accepted.append((text, score, cx, cy))
+        max_follow = (float(max_follow_cap) if max_follow_cap is not None
+                      else float(self._join_row_half(ctx, loop)))
+        best, best_d = None, None
+        for _text, score, sx, sy in accepted:
+            d = abs(sy - geom["ey_local"])
+            if d > max_follow:
+                continue
+            if (best is None or d < best_d - 1e-6
+                    or (abs(d - best_d) <= 1e-6 and score > best[2])):
+                best, best_d = (sx, sy, score), d
+        min_conf, _x_range = self._join_ocr_params(loop)
+        if best is None:
+            self._diag_join_ocr_miss(ctx, scene, rect, geom, loop, min_conf,
+                                     accepted, max_follow)
+            return None
+        self._join_dbg_n = 0        # 命中一次即重置诊断截图计数（下次失败重新计数）
+        return (rect[0] + best[0], rect[1] + best[1], best[2])
+
     def _shared_template(self, ctx, key):
         """读 tasks.shared.templates 的模板（实例缓存，缺失返回 None）。"""
         cache = getattr(self, "_shared_tpl_cache", None)
@@ -965,16 +1155,16 @@ class Task:
         return self._find_join_in_column(
             ctx, list_region, entry_screen_xy, threshold, loop,
             done_tpl, entry_tpl, max_follow_cap=self._join_row_half(ctx, loop),
-            x_range=(0.55, 1.0),
+            x_range=(0.55, 1.0), template_name="join_done", label="完成",
         )
 
     def _capture_join_unknown(self, ctx, list_region, entry_screen_xy, loop, force=False):
         """认出卡片但「参加/完成」都没命中：业务留证图（captures/，不受 debug_log 控制）。
 
-        图上直接标出**查找范围**（user 拍板 2026-10-28）：黄框=该卡片所在列（整列枚举「参加」
-        的范围）、青框=卡片行 ±行带半高（按卡片高度计算；未标卡片回退 join_same_row_px）的行带
-        （只认本行按钮，越界就拒点）、红十字=认出的卡片中心；再用低阈值(0.5)把「近失」候选画成
-        框+分数——一眼能分清是「真没有按钮」还是「有按钮但分数/位置没达阈值」，不用再翻调试日志猜。"""
+        图上标出**查找范围**：黄框=该卡片所在列、青框=实际 OCR 裁剪区域（按钮区x × OCR窄横带y，
+        即参与识别的像素范围）、紫框=本行带（只认本行按钮的纵向容差，越界就拒点）、红十字=认出的
+        卡片中心；再对青框内做一次 OCR，把识别到的文字框+分数画成绿/橙框，并在日志打印 OCR 原文字/
+        分数与带日期子目录的真实落盘路径。"""
         now = time.time()
         cool = float(loop.get("join_unknown_capture_cooldown_sec", 8.0))
         if not force and now - getattr(self, "_join_unknown_ts", 0.0) < max(0.0, cool):
@@ -982,66 +1172,83 @@ class Task:
         self._join_unknown_ts = now
         rect = (ctx.window.region_to_screen_rect(list_region) if list_region else ctx.window.rect())
         scene = ctx.window.grab_screen(rect) if rect is not None else None
-        if scene is None:
+        if scene is None or rect is None:
             return
-        sh, sw = scene.shape[0], scene.shape[1]
-        ex, ey = int(entry_screen_xy[0] - rect[0]), int(entry_screen_xy[1] - rect[1])
-        cols, col_w = self._activity_col_geom(ctx, sw, loop)
-        col_i = min(cols - 1, max(0, int(ex // col_w))) if col_w else 0
-        x0 = max(0, int(round(col_i * col_w)))
-        x1 = min(sw, int(round((col_i + 1) * col_w)))
-        half = self._join_row_half(ctx, loop)
-        ry0, ry1 = max(0, int(ey - half)), min(sh - 1, int(ey + half))
-        join_tpl = self.flags.get(JOIN_BUTTON_TPL_KEY)
-        marks = []
-        if join_tpl is not None and x1 > x0:
+        geom = self._join_ocr_geom(ctx, scene, entry_screen_xy, rect, loop)
+        if geom is None:
+            return
+        x0, x1 = geom["x0"], geom["x1"]
+        bx0, bx1 = geom["bx0"], geom["bx1"]
+        ry0, ry1 = geom["ry0"], geom["ry1"]
+        oy0, oy1 = geom["oy0"], geom["oy1"]
+        ex, ey = geom["ex_local"], geom["ey_local"]
+        marks, desc_parts, ocr_note = [], [], "unavailable"
+        if ocr_mod.is_available():
             try:
-                marks = [(x0 + c[0], c[1], c[2]) for c in
-                         vision.match_multi(scene[:, x0:x1], join_tpl, 0.5, max_hits=32)]
-            except Exception:
-                marks = []
+                crop = scene[oy0:oy1 + 1, bx0:bx1]
+                raw_texts = ocr_mod.read_line_texts(crop, min_conf=0.0) if crop.size else []
+                cx = bx0 + (bx1 - bx0) / 2.0
+                cy = oy0 + (oy1 - oy0 + 1) / 2.0
+                for item in (raw_texts or []):
+                    try:
+                        text = str(item[0])
+                        score = float(item[1])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    marks.append((cx, cy, score))
+                    desc_parts.append(f"{text}({score:.2f})@({int(cx)},{int(cy)})")
+                ocr_note = "ok"
+            except Exception as e:
+                ocr_note = "error"
+                desc_parts.append(f"OCR异常:{e}")
         fname = (datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
                  + f"_join_unknown_{self.name}.png")
-        note = (f"scope col#{col_i + 1}/{cols} x=[{x0},{x1}] row y=[{ry0},{ry1}] "
-                f"card=({ex},{ey}) join_tpl={'ok' if join_tpl is not None else 'MISSING'}")
+        raw = str(CAPTURES_DIR / fname)
+        note = (f"scope col#{geom['col_idx'] + 1}/{geom['cols']} x=[{x0},{x1}] "
+                f"OCR x=[{bx0},{bx1}] y=[{oy0},{oy1}] row y=[{ry0},{ry1}] "
+                f"card=({ex},{ey}) OCR={ocr_note}")
         ok = vision.save_debug_image(
-            scene, str(CAPTURES_DIR / fname),
+            scene, raw,
             col_x0=x0, col_x1=x1, row_y0=ry0, row_y1=ry1,
+            ocr_x0=bx0, ocr_x1=bx1 - 1, ocr_y0=oy0, ocr_y1=oy1,
             card_xy=(ex, ey), hits=marks,
-            tpl_wh=(join_tpl.shape[1], join_tpl.shape[0]) if join_tpl is not None else None,
+            tpl_wh=self._join_ocr_box_size(geom) if marks else None,
             note=note,
         )
-        ctx.log(f"认出卡片但既没识别到「参加」也没识别到「完成」，已留证截图 "
-                f"{fname if ok else '(保存失败)'}（卡片点≈{int(entry_screen_xy[0])},"
-                f"{int(entry_screen_xy[1])}；图上黄框=查找列、青框=本行带、"
-                f"绿/橙框=低阈值候选及其分数）。", level="warn")
+        shown = vision.dated_path(raw) if ok else "(保存失败)"
+        desc = "、".join(desc_parts) if desc_parts else "无"
+        ctx.log(f"认出卡片但既没识别到「参加」也没识别到「完成」，已留证截图 {shown}"
+                f"（卡片点≈{int(entry_screen_xy[0])},{int(entry_screen_xy[1])}；"
+                f"图上黄框=查找列、青框=OCR识别区x=[{bx0},{bx1}] y=[{oy0},{oy1}]、"
+                f"紫框=本行带、绿/橙框=OCR文字框及其分数；OCR原文字：{desc}）。", level="warn")
 
     def _find_join_in_column(self, ctx, list_region, entry_screen_xy, threshold, loop,
-                             join_tpl, entry_tpl=None, max_follow_cap=None, x_range=None):
-        """按「整列找参加按钮、取离卡片行最近那枚」定位——比纵向窄条裁剪稳得多。命中返回
-        (screen_x, screen_y, score)，否则 None。
+                             tpl, entry_tpl=None, max_follow_cap=None, x_range=None,
+                             template_name=JOIN_BUTTON_TPL_KEY, label="参加",
+                             warn_out_of_row=True, diag_on_miss=True):
+        """按「整列模板匹配、取离卡片行最近那枚」定位标识：用于共享模板 `join_button`
+        （「参加」按钮，主方案）与 `join_done`（「完成」标识）。命中返回 (screen_x, screen_y, score)，
+        否则 None。
 
-        旧法只搜「条目中心上下 ±条带高」的窄条，但游戏里卡片「参加」按钮常与图标/文字条带
-        有 ~20px 级纵向错位（按钮贴卡片中下部），错位稍大按钮就整枚漏在条带外（实测即此）。
-        这里改为：在条目所在【整列】里用 match_multi 枚举全部 join 模板命中（阈值取
-        全局识别阈值 threshold 滤掉背景噪声——实测真按钮 0.90+，噪点 ~0.38），按「垂直距离
-        离条目中心最近的按钮」取目标，且距离须 ≤ max_follow（≈0.55×该列行距中位数、下限
-        60px）——超出容差 = 该行按钮不在可视区（卡片贴列表边缘被裁/按钮状态不同），返回
-        None 交由上层微滚或告警。整列裁剪只扫条目所在列（列数/列宽按公共标定卡片宽度推导，
-        未标回退 activity_columns），天然满足「卡片列内找、不跨列点右邻」。
+        在条目所在【整列】里用 match_multi 枚举全部模板命中（阈值取全局识别阈值 threshold
+        滤掉背景噪声），按「垂直距离离条目中心最近的命中」取目标，且距离须 ≤ max_follow
+        （≈0.55×该列行距中位数、下限 60px）——超出容差 = 该行标识不在可视区（卡片贴列表
+        边缘被裁/状态不同），返回 None 交由上层微滚或告警。整列裁剪只扫条目所在列（列数/
+        列宽按公共标定卡片宽度推导，未标回退 activity_columns），不跨列。
 
-        坑（实测踩过）：列里某些卡片的按钮当帧没匹配上（分数<阈值/状态不同），整列命中变得
-        稀疏，行距中位数被拉大 → max_follow 被撑到 ~95px，于是「最近那枚」会变成**隔壁行**的
-        按钮（曾 d=65 点到上一行运镖卡的「参加」进错活动）。传 max_follow_cap（卡片标定后为
-        card_h×0.55，未标回退 join_same_row_px）把容差钉死在卡片一行之内：本行按钮没匹配上就
-        返回 None，宁可靠上层微滚重试，也不顺藤点隔壁。
+        传 max_follow_cap（卡片标定后为 card_h×0.55，未标回退 join_same_row_px）把容差钉死
+        在卡片一行之内：本行标识没匹配上就返回 None，宁可靠上层微滚重试，也不顺藤点隔壁行。
 
         x_range=(lo, hi)：可选，只接受中心 x 落在列宽 lo~hi 比例区间内的命中
-        （「完成」标识只认卡片右侧状态/按钮区，防卡内图标/说明文字误判）。"""
-        if join_tpl is None:
-            ctx.log("找「参加」失败：join 模板未标定。", level="warn")
+        （「完成」标识只认卡片右侧状态/按钮区，防卡内图标/说明文字误判）。
+        diag_on_miss=False：未命中时不落调试诊断（调用方随后还会走 OCR 兜底，避免先存一张
+        误导性的模板失败图；最终 OCR 也未命中时由 _diag_join_ocr_miss 留证）。"""
+        what = f"「{label}」标识" if template_name == "join_done" else f"「{label}」按钮"
+        if tpl is None:
+            ctx.log(f"找{what}失败：{template_name} 模板未标定。", level="warn")
             if self._debug_on(ctx):
-                ctx.log("[调试] join/enter 模板未标定，无法定位按钮（请到对应标定页补标）。", level="debug")
+                ctx.log(f"[调试] {template_name} 模板未标定，无法定位{what}（请到全局共享标定补标）。",
+                        level="debug")
             return None
         rect = (ctx.window.region_to_screen_rect(list_region)
                 if list_region else ctx.window.rect())
@@ -1062,16 +1269,19 @@ class Task:
             return None
         col = scene[:, x0:x1]
         lo_thr = float(threshold)   # 直接沿用全局识别阈值（不再单独放宽到 0.7）
-        hits = vision.match_multi(col, join_tpl, lo_thr, max_hits=64, sort_origin_top_left=True,
-                                   template_name="join_button", task_name=self.name, window_rect=rect)
+        hits = vision.match_multi(col, tpl, lo_thr, max_hits=64, sort_origin_top_left=True,
+                                   template_name=template_name, task_name=self.name,
+                                   window_rect=rect)
         if hits and x_range is not None:
             # 只在列内指定横向区间（如「完成」标识仅在卡片右侧状态/按钮区）接受命中
             cw = float(x1 - x0)
             lo_x, hi_x = float(x_range[0]) * cw, float(x_range[1]) * cw
             hits = [h for h in hits if lo_x <= h[0] <= hi_x]
         if not hits:
-            self._diag_join_miss(ctx, scene, rect, col, x0, col_idx, join_tpl,
-                                 ex_local, ey_local, loop, hits, 0.0)
+            if diag_on_miss:
+                self._diag_join_miss(ctx, scene, rect, col, x0, col_idx, tpl,
+                                     ex_local, ey_local, loop, hits, 0.0,
+                                     template_name=template_name, label=label)
             return None
         ys = sorted(h[1] for h in hits)
         gaps = sorted(ys[i + 1] - ys[i] for i in range(len(ys) - 1))
@@ -1085,16 +1295,19 @@ class Task:
             if best_d is None or d < best_d:
                 best, best_d = (cx, cy, s), d
         if best is not None and best_d > max_follow:
-            self._diag_join_miss(ctx, scene, rect, col, x0, col_idx, join_tpl,
-                                 ex_local, ey_local, loop, hits, max_follow, best_d)
-            now = time.time()
-            last = getattr(self, "_join_follow_warn_ts", 0.0)
-            if now - last > 20:  # 单次只告警一次，避免每帧刷屏（有卡片时每轮都可能重试）
-                self._join_follow_warn_ts = now
-                ctx.log(
-                    f"卡片在 ({ex_local},{ey_local})，该列「参加」按钮命中在 y={ys}，最近的距 "
-                    f"{best_d:.0f}px 越出本行带(±{max_follow:.0f}px)——本行按钮当帧没匹配上，"
-                    "拒绝点击隔壁行的按钮，微滚/原地重试。", level="warn")
+            if diag_on_miss:
+                self._diag_join_miss(ctx, scene, rect, col, x0, col_idx, tpl,
+                                     ex_local, ey_local, loop, hits, max_follow, best_d,
+                                     template_name=template_name, label=label)
+            if warn_out_of_row:
+                now = time.time()
+                last = getattr(self, "_join_follow_warn_ts", 0.0)
+                if now - last > 20:  # 单次只告警一次，避免每帧刷屏（有卡片时每轮都可能重试）
+                    self._join_follow_warn_ts = now
+                    ctx.log(
+                        f"卡片在 ({ex_local},{ey_local})，该列{what}命中在 y={ys}，最近的距 "
+                        f"{best_d:.0f}px 越出本行带(±{max_follow:.0f}px)——本行标识当帧没匹配上，"
+                        f"拒绝使用隔壁行的{what}，微滚/原地重试。", level="warn")
             return None
         if best is None:
             return None
@@ -1230,8 +1443,9 @@ class Task:
 
     def _save_capture(self, ctx, scene, name):
         fname = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_") + str(name) + ".png"
-        vision.save_image(str(CAPTURES_DIR / fname), scene)
-        ctx.log(f"截图已保存: {CAPTURES_DIR / fname}", level="info")
+        raw = str(CAPTURES_DIR / fname)
+        vision.save_image(raw, scene)
+        ctx.log(f"截图已保存: {vision.dated_path(raw)}", level="info")
         return fname
 
     def _debug_on(self, ctx):
@@ -1242,14 +1456,17 @@ class Task:
         except Exception:
             return False
 
-    def _diag_join_miss(self, ctx, scene, rect, col, x0, col_idx, join_tpl,
-                        ex_local, ey_local, loop, hits, max_follow, best_d=None):
-        """「认出卡片但找不到『参加/进入』」时的诊断（仅调试开关开、且节流+限量时执行）。
+    def _diag_join_miss(self, ctx, scene, rect, col, x0, col_idx, tpl,
+                        ex_local, ey_local, loop, hits, max_follow, best_d=None,
+                        template_name=JOIN_BUTTON_TPL_KEY, label="参加"):
+        """「认出卡片但找不到模板标识（join_button「参加」/ join_done「完成」）」时的诊断
+        （仅调试开关开、且节流+限量时执行）。
 
-        采集：本列 / 各列 / 全屏 raw 最高分（区分『真没有』vs『有但低于阈值』vs『按钮在隔壁列』）、
-        命中与 max_follow 拒绝详情；并存一张**标注截图**到 captures_debug/（调试开关控制）。只读，不改点击行为。
+        采集：本列 / 各列 / 全屏 raw 最高分（区分『真没有』vs『有但低于阈值』vs『标识在隔壁列』）、
+        命中与 max_follow 拒绝详情；并存一张**标注截图**到 captures_debug/（调试开关控制）。
+        只读，不改点击行为。
         节流键：loop.join_debug_cooldown_sec（默认 5s）、loop.join_debug_max_shots（默认 8 张/次运行）。"""
-        if not self._debug_on(ctx) or scene is None or col is None or join_tpl is None:
+        if not self._debug_on(ctx) or scene is None or col is None or tpl is None:
             return
         now = time.time()
         if now - getattr(self, "_join_dbg_ts", 0.0) < float(loop.get("join_debug_cooldown_sec", 5.0)):
@@ -1259,20 +1476,21 @@ class Task:
             sh, sw = scene.shape[0], scene.shape[1]
             scols, col_w = self._activity_col_geom(ctx, sw, loop)
             x1 = int(round((col_idx + 1) * col_w))
-            # 本行带（只认这一行按钮的纵向容差）：越界即「本行按钮没匹配上」，标注出来一眼可见
+            # 本行带（只认这一行标识的纵向容差）：越界即「本行标识没匹配上」，标注出来一眼可见
             row_half = float(max_follow) if max_follow else float(self._join_row_half(ctx, loop))
             ry0 = max(0, int(ey_local - row_half))
             ry1 = min(sh - 1, int(ey_local + row_half))
-            lo, loc = vision.best_score(col, join_tpl)
+            lo, loc = vision.best_score(col, tpl)
             per_col = []
             for ci in range(scols):
                 a, b = int(round(ci * col_w)), int(round((ci + 1) * col_w))
                 sub = scene[:, max(0, a):min(sw, b)]
-                s, _ = vision.best_score(sub, join_tpl) if sub.size else (0.0, None)
+                s, _ = vision.best_score(sub, tpl) if sub.size else (0.0, None)
                 per_col.append(round(s, 3))
-            sg, locg = vision.best_score(scene, join_tpl)
+            sg, locg = vision.best_score(scene, tpl)
+            what = f"「{label}」标识" if template_name == "join_done" else f"「{label}」"
             ctx.log(
-                f"[调试] 找「参加/进入」失败 region={tuple(rect)} scene={sw}x{sh} "
+                f"[调试] 找{what}({template_name} 模板)失败 region={tuple(rect)} scene={sw}x{sh} "
                 f"列#{col_idx + 1}/{scols} x=[{x0},{x1}] 行带y=[{ry0},{ry1}] "
                 f"卡片局部=({ex_local},{ey_local}) "
                 f"本列raw最高={lo:.3f}@{loc}，各列最高={per_col}，全屏raw最高={sg:.3f}@{locg}",
@@ -1282,7 +1500,7 @@ class Task:
                     f"[调试] 本列命中 {len(hits)} 个 ys={[h[1] for h in hits]} "
                     f"max_follow={max_follow:.0f} 最近距离={best_d} → 越出本行带被拒点。", level="debug")
             # 低阈值再扫一遍做标注：把「近失」候选也画出来
-            cands = vision.match_multi(col, join_tpl, 0.5, max_hits=32)
+            cands = vision.match_multi(col, tpl, 0.5, max_hits=32)
             marks = [(x0 + c[0], c[1], c[2]) for c in cands]
             self._join_dbg_n = getattr(self, "_join_dbg_n", 0) + 1
             max_shots = int(loop.get("join_debug_max_shots", 8))
@@ -1305,8 +1523,77 @@ class Task:
                 row_y1=ry1,
                 card_xy=(ex_local, ey_local),
                 hits=marks,
-                tpl_wh=join_tpl.shape[::-1],
+                tpl_wh=tpl.shape[::-1],
                 filename=fname,
             )
         except Exception as e:
             ctx.log(f"[调试] 诊断异常（忽略）：{e}", level="debug")
+
+    def _diag_join_ocr_miss(self, ctx, scene, rect, geom, loop, min_conf, accepted, max_follow):
+        """OCR 找「参加」未命中时的调试诊断（仅调试开关开、节流+限量存 captures_debug/）。
+        记录按钮区/行带/OCR 窄横带/卡片坐标、被拒命中（超出 max_follow）、OCR 原文字/分数。"""
+        if not self._debug_on(ctx) or scene is None or geom is None:
+            return
+        now = time.time()
+        if now - getattr(self, "_join_ocr_dbg_ts", 0.0) < float(loop.get("join_debug_cooldown_sec", 5.0)):
+            return
+        self._join_ocr_dbg_ts = now
+        try:
+            crop = scene[geom["oy0"]:geom["oy1"] + 1, geom["bx0"]:geom["bx1"]]
+            raw = []
+            try:
+                if crop is not None and crop.size:
+                    raw = ocr_mod.read_line_texts(crop, min_conf=0.0)
+            except Exception:
+                raw = []
+            cx = geom["bx0"] + (geom["bx1"] - geom["bx0"]) / 2.0
+            cy = geom["oy0"] + (geom["oy1"] - geom["oy0"] + 1) / 2.0
+            texts = []
+            for item in (raw or []):
+                try:
+                    texts.append((str(item[0]), float(item[1]), cx, cy))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            desc = "、".join(f"{t}({s:.2f})@({int(x)},{int(y)})" for t, s, x, y in texts) or "无"
+            rejected = [f"({int(sx)},{int(sy)} d={abs(sy - geom['ey_local']):.0f})"
+                        for _t, _s, sx, sy in (accepted or [])]
+            ctx.log(
+                f"[调试] 找「参加」(模板未命中→OCR兜底) 失败 region={tuple(rect)} "
+                f"scene={geom['scene_w']}x{geom['scene_h']} "
+                f"列#{geom['col_idx'] + 1}/{geom['cols']} 按钮区x=[{geom['bx0']},{geom['bx1']}] "
+                f"行带y=[{geom['ry0']},{geom['ry1']}] OCR裁剪y=[{geom['oy0']},{geom['oy1']}] "
+                f"卡片局部=({geom['ex_local']},{geom['ey_local']}) "
+                f"min_conf={min_conf:.2f} max_follow={max_follow:.0f} "
+                f"被拒/超带={rejected or '无'} OCR原文字={desc}", level="debug")
+            self._join_dbg_n = getattr(self, "_join_dbg_n", 0) + 1
+            max_shots = int(loop.get("join_debug_max_shots", 8))
+            if self._join_dbg_n > max_shots:
+                ctx.log(f"[调试] 诊断截图已达上限 {max_shots} 张，本次不再存图。", level="debug")
+                return
+            marks = [(sx, sy, s) for _t, s, sx, sy in texts]
+            fname = (datetime.datetime.now().strftime("%Y%m%d_%H%M%S_")
+                     + f"dbg_join_ocr_{self.name}.png")
+            note = (f"OCR col#{geom['col_idx'] + 1} x=[{geom['x0']},{geom['x1']}] "
+                    f"OCR x=[{geom['bx0']},{geom['bx1']}] y=[{geom['oy0']},{geom['oy1']}] "
+                    f"row y=[{geom['ry0']},{geom['ry1']}] "
+                    f"card=({geom['ex_local']},{geom['ey_local']})")
+            ctx.debug_snapshot(
+                "join_ocr_miss",
+                scene=scene,
+                rect=rect,
+                note=note,
+                col_x0=geom["x0"],
+                col_x1=geom["x1"],
+                row_y0=geom["ry0"],
+                row_y1=geom["ry1"],
+                ocr_x0=geom["bx0"],
+                ocr_x1=geom["bx1"] - 1,
+                ocr_y0=geom["oy0"],
+                ocr_y1=geom["oy1"],
+                card_xy=(geom["ex_local"], geom["ey_local"]),
+                hits=marks,
+                tpl_wh=self._join_ocr_box_size(geom),
+                filename=fname,
+            )
+        except Exception as e:
+            ctx.log(f"[调试] OCR 诊断异常（忽略）：{e}", level="debug")
