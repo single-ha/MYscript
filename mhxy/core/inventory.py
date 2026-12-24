@@ -12,7 +12,8 @@
        【物品识别只在标定的包裹区 regions.bag_list 内做】，避免把弹出的详情/出售窗里的物品图标误当包裹物品；
   ③ 每屏对【用户标定的物品图】逐个模板匹配，取最靠上的一个命中物品，按它配置的动作执行一段声明式步骤序列
        （见 _ACTION_SPECS）：先「点开物品」(open，右键弹操作菜单 / 左键弹详情) → 逐步在整窗里找并点序列里的
-       按钮模板（某步可标 optional，缺了就跳过，如详情里不一定有的「更多」）→ 收尾(close)关掉残留窗口回干净列表。例：
+       按钮模板（某步可标 optional，缺了就跳过，如详情里不一定有的「更多」；模板未标定或超时未命中时，
+       按该步 label 文字走整图 RapidOCR 兜底定位并点文字框中心）→ 收尾(close)关掉残留窗口回干净列表。例：
          · 使用/丢弃：点物品弹菜单 → 点「使用」/「丢弃」→（丢弃这类破坏性动作再点确认「确定」）；
          · 商会出售：左键点物品弹详情 →（有「更多」就点）→「商会出售」→ 出售窗点「满」→「出售」；
          · 摆摊出售：左键点物品弹详情 →（有「更多」就点）→「摆摊出售」→「本服上架」→ 右键关出售窗回包裹；
@@ -30,6 +31,7 @@ import time
 import random
 
 from . import vision
+from . import ocr
 from . import scan
 from .config import match_threshold
 from .input import CLICK_DELAY
@@ -45,6 +47,9 @@ from .input import CLICK_DELAY
 #                 只有探测到该动作的子面板还在（出售/满 等按钮仍能匹配到）才补发一记 ESC 关它。
 #                 ⚠ 绝不无脑 ESC：窗口已自动关掉时，那记 ESC 会落到包裹本身把包裹关了——已踩坑：
 #                   商会出售完一件后整理就提前收工（ESC 关了包裹，后续物品全没了，见 _cleanup）。
+#   retry_shelf: True 时（摆摊出售）点完「本服上架」不立刻收尾关窗，留在摆摊界面整窗识别该物品图：
+#          仍识别到=上架失败 → 点道具图 → 再点「本服上架」，直到识别不到为止；
+#          最多尝试次数读 loop.stall_sell_max_attempts（<=0 一直重试；>0 只尝试这么多次）。
 # 加新出售/处理方式只需在此加一项 + 在 config/CALIBRATION 注册对应按钮模板，core 其余与 GUI 全不动。
 _ACTION_SPECS = {
     "use": {
@@ -69,6 +74,7 @@ _ACTION_SPECS = {
     },
     "stall_sell": {
         "label": "摆摊出售", "open": "left", "confirm": False, "close": "right",
+        "retry_shelf": True,
         "steps": [
             {"tpl": "more_button", "label": "更多", "optional": True, "wait": 0.3},
             {"tpl": "stall_sell_button", "label": "摆摊出售"},
@@ -217,24 +223,27 @@ class InventoryOrganizer:
         原地重新识别接着找同屏剩下的，等同屏再没有可处理物品了才往下滚一屏（用户拍板「卖完一件别急着滚」）。
         实战：成功处理完一件物品返回 HANDLED（scroll_search 据此原地不滚、重 probe 续找同屏剩下的，且不拿被
         动作污染的画面判到底）；演练只识别无副作用，返回 SCROLL 正常往下翻并帧差判到底。
-        ⚠ 动作【失败】（按钮没找到、放弃该物品）返回 SCROLL：此时画面已被 _cleanup 收回干净列表、未被污染，
-          继续 SCROLL 让帧差能在到底时正常收工；若失败也返回 HANDLED，会在「包裹底部有个按钮永远匹配不到的
-          物品」上原地反复『点开→放弃』空转直到 scroll_max_tries 耗尽，正是用户撞到的卡死放大场景。"""
+        ⚠ 动作【失败】（按钮没找到、摆摊达到最大尝试次数等）：把该物品加入本遍 skipped 跳过，并返回 HANDLED
+          让 scroll_search 原地不滚、继续处理同屏其他道具（已跳过的不会反复点开空转）；等本屏没有可处理道具了
+          再返回 SCROLL 往下滚并帧差判到底。旧做法失败返回 SCROLL 会直接滚走，跳过同屏剩余道具甚至整屏收工。"""
         count = {"n": 0}
+        skipped = set()   # 本遍已放弃的物品下标：失败/达到摆摊上架上限后跳过它，继续处理其他道具
 
         def probe(scene, rect):
             if scene is None:
                 return scan.SCROLL, None
-            best = None   # (y_local, it, (sx, sy, score))
-            for it, tpl in self._item_tpls:
+            best = None   # (y_local, idx, it, (sx, sy, score))
+            for idx, (it, tpl) in enumerate(self._item_tpls):
+                if idx in skipped:
+                    continue
                 m = vision.match(scene, tpl, self.threshold)
                 if m is None:
                     continue
                 if best is None or m[1] < best[0]:
-                    best = (m[1], it, (rect[0] + m[0], rect[1] + m[1], m[2]))
+                    best = (m[1], idx, it, (rect[0] + m[0], rect[1] + m[1], m[2]))
             if best is None:
                 return scan.SCROLL, None
-            _, it, (sx, sy, score) = best
+            _, idx, it, (sx, sy, score) = best
             action = it.get("action", "use")
             if self.dry_run:
                 count["n"] += 1
@@ -242,11 +251,13 @@ class InventoryOrganizer:
                              f"{action_label(action)}（演练不执行）。", level="hit")
                 return scan.SCROLL, None
             # 只有真正完成动作（卖/用/丢成功）才计数 + HANDLED：scroll_search 据此原地不滚、重新识别接着
-            # 找同屏剩下的可处理物品（卖完别急着滚）。失败时物品仍在、画面未污染，返回 SCROLL 让它往下翻并帧差判到底。
+            # 找同屏剩下的可处理物品（卖完别急着滚）。
             if self._do_action(it, action, sx, sy, score):
                 count["n"] += 1
                 return scan.HANDLED, None
-            return scan.SCROLL, None
+            # 失败/放弃该物品：跳过它并原地重 probe，让同屏其他道具继续处理；不会在同一物品上空转。
+            skipped.add(idx)
+            return scan.HANDLED, None
 
         scan.scroll_search(
             grab_rect=self._region_rect,
@@ -268,8 +279,8 @@ class InventoryOrganizer:
 
     def _do_action(self, it, action, sx, sy, score):
         """对命中物品执行其动作的声明式步骤序列（见 _ACTION_SPECS）。
-        返回 True=动作整套跑完（成功）；False=未知动作 / 必需按钮没找到放弃 / 中途收到停止信号。
-        probe 据此决定 HANDLED(成功，画面已变) 还是 SCROLL(失败，画面未污染、继续翻并帧差判到底)。"""
+        返回 True=动作整套跑完（成功）；False=未知动作 / 必需按钮没找到放弃 / 中途收到停止信号 / 摆摊达到尝试上限。
+        probe 据此计数；失败时把它加入本遍跳过集合、原地继续处理其他道具。"""
         ctx = self.ctx
         name = it.get("name", "?")
         spec = _ACTION_SPECS.get(action)
@@ -298,29 +309,42 @@ class InventoryOrganizer:
             optional = step.get("optional")
             timeout = step.get("find_timeout", opt_timeout if optional else step_timeout)
             btn = self._find_full_wait(tpl_key, timeout)
+            via_ocr = False
+            if btn is None:
+                # 模板未标定或超时未命中：整图 OCR 按按钮文字 label 兜底定位（如详情里的「更多」）。
+                btn = self._find_full_ocr(step["label"])
+                via_ocr = btn is not None
             if btn is None:
                 if optional:
                     # 可选步骤没出现：跳过前补一段稳定等待，让详情面板/子菜单渲染到位再找下一步按钮，
                     # 避免「未见更多→立刻一次性 miss 出售按钮」的级联假阴性。
-                    ctx.log(f"  · 未见「{step['label']}」（可选步骤），跳过。")
+                    ctx.log(f"  · 未见「{step['label']}」（模板未命中、OCR 兜底也未定位），可选步骤跳过。")
                     self._sleep(self._jitter(opt_settle))
                     continue
                 # 区分「模板没标定」与「标了但超时没匹配到」，给不同排查指引。
                 if self._btn.get(tpl_key) is None:
-                    ctx.log(f"  · 「{step['label']}」按钮模板未标定，放弃该物品"
+                    ctx.log(f"  · 「{step['label']}」按钮模板未标定且 OCR 兜底未定位，放弃该物品"
                             f"（请到「标定」里补标 {tpl_key}）。", level="warn")
                 else:
-                    ctx.log(f"  · 没找到「{step['label']}」按钮（等待 {timeout:.1f}s 超时未匹配到），"
+                    ctx.log(f"  · 没找到「{step['label']}」按钮（等待 {timeout:.1f}s 模板未匹配、OCR 兜底也未定位），"
                             f"放弃该物品（请检查标定，或调大 loop.step_find_timeout_sec）。", level="warn")
                 self._cleanup(spec)
                 return False
             self._click(step.get("button", "left"), btn[0], btn[1])
-            ctx.log(f"  · 点「{step['label']}」（{btn[2]:.2f}）。")
+            if via_ocr:
+                ctx.log(f"  · 点「{step['label']}」（{btn[2]:.2f}，OCR 兜底定位）。")
+            else:
+                ctx.log(f"  · 点「{step['label']}」（{btn[2]:.2f}）。")
             self._sleep(self._jitter(step.get("wait", self.loop.get("step_wait_sec", 0.4))))
-        # ③ 旧式单按钮动作(丢弃/旧出售)：弹「确定」确认框就点（破坏性、用户明确要）。
+        # ③ 摆摊出售：点完「本服上架」先不关摆摊界面，留在整窗识别道具图；仍在=上架失败→点道具图→再上架。
+        if spec.get("retry_shelf"):
+            if not self._retry_stall_shelf(it, spec):
+                self._cleanup(spec)
+                return False
+        # ④ 旧式单按钮动作(丢弃/旧出售)：弹「确定」确认框就点（破坏性、用户明确要）。
         if spec.get("confirm"):
             self._confirm_if_present()
-        # ④ 收尾：关掉残留菜单/弹窗，回干净列表再继续滚动；
+        # ⑤ 收尾：关掉残留菜单/弹窗，回干净列表再继续滚动；
         # 否则点击会落在残留模态上被吞/点歪，残留窗口也会拉高帧差、干扰 scroll_search 的「帧差判到底」。
         self._cleanup(spec)
         return True
@@ -423,3 +447,120 @@ class InventoryOrganizer:
             if time.time() >= deadline:
                 return None
             self._sleep(self._jitter(poll))
+
+    def _find_full_ocr(self, label, min_conf=None):
+        """模板兜底：整图 RapidOCR(det+rec) 找与 label 完全匹配的文字框，返回屏幕 (x,y,score) 或 None。
+
+        只在模板未标定/未命中时调用（首次初始化 det 引擎较慢，命中模板的常规路径不付这个开销）；
+        OCR 不可用/异常/未命中一律返回 None。label 去空白后不足 2 字（如「满」）不跑 OCR，降低误点。
+        匹配 min_conf 缺省读 loop.ocr_fallback_min_conf（默认 0.8）。"""
+        if self.ctx.should_stop():
+            return None
+        key = "".join(str(label or "").split())
+        if len(key) < 2:
+            return None
+        if min_conf is None:
+            min_conf = self.loop.get("ocr_fallback_min_conf", 0.8)
+        try:
+            rect = self.ctx.window.rect()
+            if rect is None:
+                return None
+            scene = self.ctx.window.grab_screen(rect)
+            if scene is None:
+                return None
+            hits = ocr.find_text_boxes_full(scene, label, min_conf=float(min_conf), exact=True)
+        except Exception:
+            return None
+        if not hits:
+            return None
+        # 置信度最高优先；同分取更靠上、靠左，结果稳定（同名文字优先顶部标题/首项）。
+        _text, score, cx, cy = max(hits, key=lambda h: (h[1], -h[3], -h[2]))
+        return (rect[0] + cx, rect[1] + cy, score)
+
+    def _item_tpl_for(self, it):
+        """取当前物品对应的模板图（优先按对象身份，回退按名字/路径）。取不到返回 None。"""
+        for item, tpl in self._item_tpls:
+            if item is it:
+                return tpl
+        name = it.get("name")
+        for item, tpl in self._item_tpls:
+            if name and item.get("name") == name:
+                return tpl
+        path = it.get("template")
+        return vision.load_template(path) if path else None
+
+    def _find_item_full(self, it):
+        """整窗单帧识别当前物品图（道具图标），命中返回屏幕 (x,y,score)，否则 None。"""
+        if self.ctx.should_stop():
+            return None
+        tpl = self._item_tpl_for(it)
+        if tpl is None:
+            return None
+        rect = self.ctx.window.rect()
+        if rect is None:
+            return None
+        scene = self.ctx.window.grab_screen(rect)
+        if scene is None:
+            return None
+        m = vision.match(scene, tpl, self.threshold)
+        if m is None:
+            return None
+        return (rect[0] + m[0], rect[1] + m[1], m[2])
+
+    def _retry_stall_shelf(self, it, spec):
+        """摆摊出售：点「本服上架」后留在摆摊界面，整窗继续识别该物品图（道具图）。
+
+        仍识别到=上架失败 → 点道具图 → 再点「本服上架」（不重复「更多/摆摊出售」），循环检测；
+        识别不到道具图=上架成功。重试时重找「本服上架」按钮也找不到（模板+OCR 均未定位）=按钮已消失，
+        同样判定上架成功。尝试次数取 loop.stall_sell_max_attempts：
+          <=0 一直重试直到某次点完「本服上架」后识别不到道具图；
+          >0  最多点这么多次「本服上架」（初始那一次算第 1 次），到上限仍识别到则放弃该物品。
+        返回 True=成功 / False=到上限或收到停止信号。"""
+        ctx = self.ctx
+        shelf_step = next((s for s in spec.get("steps", []) if s["tpl"] == "stall_shelf_button"), None)
+        shelf_label = shelf_step["label"] if shelf_step else "本服上架"
+        shelf_wait = shelf_step.get("wait", self.loop.get("step_wait_sec", 0.4)) if shelf_step else self.loop.get("step_wait_sec", 0.4)
+        try:
+            max_attempts = int(self.loop.get("stall_sell_max_attempts", 0) or 0)
+        except (TypeError, ValueError):
+            max_attempts = 0
+        timeout = self.loop.get("step_find_timeout_sec", 1.5)
+        settle = self.loop.get("action_settle_sec", 0.4)
+        attempts = 1   # 步骤序列里刚点完的那一次「本服上架」
+        while True:
+            if ctx.should_stop():
+                return False
+            # 点完上架后稍等界面刷新，避免把「还没来得及消失」的图标误判成上架失败。
+            self._sleep(self._jitter(settle))
+            hit = self._find_item_full(it)
+            if ctx.should_stop():
+                return False
+            if hit is None:
+                ctx.log(f"  · 点「{shelf_label}」后未再识别到道具图，上架成功。")
+                return True
+            if max_attempts > 0 and attempts >= max_attempts:
+                ctx.log(f"  · 已达摆摊出售尝试次数上限（{max_attempts} 次），道具图仍可见，"
+                        f"放弃该物品，继续处理其他道具。", level="warn")
+                return False
+            ctx.log(f"  · 上架后仍识别到道具图（{hit[2]:.2f}），点道具图再上架（第 {attempts + 1} 次）…")
+            # 摆摊界面里的重试：再点道具图标 → 再点「本服上架」。
+            self._click(spec.get("open") or "left", hit[0], hit[1])
+            self._sleep(self._jitter(settle))
+            btn = self._find_full_wait("stall_shelf_button", timeout)
+            via_ocr = False
+            if btn is None:
+                btn = self._find_full_ocr(shelf_label)
+                via_ocr = btn is not None
+            if btn is None:
+                if ctx.should_stop():
+                    return False
+                # 点完上架后重试时找不到「本服上架」按钮：按钮已随上架成功消失，判成功收尾。
+                ctx.log(f"  · 重试时未再识别到「{shelf_label}」按钮，判定上架成功。")
+                return True
+            self._click("left", btn[0], btn[1])
+            attempts += 1
+            if via_ocr:
+                ctx.log(f"  · 第 {attempts} 次点「{shelf_label}」（{btn[2]:.2f}，OCR 兜底定位）。", level="hit")
+            else:
+                ctx.log(f"  · 第 {attempts} 次点「{shelf_label}」（{btn[2]:.2f}）。", level="hit")
+            self._sleep(self._jitter(shelf_wait))

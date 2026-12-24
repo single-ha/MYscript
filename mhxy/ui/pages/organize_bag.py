@@ -9,7 +9,7 @@ from ...core import config as cfg_mod
 from ...core.runner import TaskRunner
 from ...tasks import get_task
 from ...tasks.organize_bag import OrganizeBagTask
-from ..common import Card, bind_wraplength
+from ..common import Card, bind_wraplength, param_entry
 
 # 完成度统计用的模板清单 = 「标定（整理背包）」窗口展示的同一份 spec（唯一事实源，二者永不漂移）。
 # 只统计【必需】模板（可选模板第4元=True，如「更多按钮」不参与分数线），避免出现「9/10 却已就绪」。
@@ -108,6 +108,17 @@ class OrganizeBagPage(ctk.CTkFrame):
         sub.pack(fill="x", anchor="w", pady=(2, 0))
         bind_wraplength(sub)
 
+        ctk.CTkFrame(c, fg_color=T.BORDER, height=1).pack(fill="x", padx=16, pady=(10, 0))
+        self.var_stall_attempts, _ = param_entry(
+            c, self.fonts, "摆摊出售尝试次数（0 或负数=一直尝试到上架成功）", "0",
+            self._on_stall_attempts,
+            tooltip="每次点「本服上架」后不关摆摊界面，会在整窗继续识别该道具图：\n"
+                    "仍能识别到=上架失败，自动点道具图→再点「本服上架」重试；\n"
+                    "识别不到=上架成功，收尾关窗。\n"
+                    "0 或负数：一直重试直到某次点完「本服上架」后识别不到道具图；\n"
+                    "正数：最多尝试这么多次「本服上架」（初始那一次算第 1 次）。")
+        ctk.CTkFrame(c, fg_color="transparent", height=12).pack()
+
     # ------------------------------------------------------------------
     # 刷新 / 渲染
     # ------------------------------------------------------------------
@@ -116,6 +127,16 @@ class OrganizeBagPage(ctk.CTkFrame):
         ob_tc = cfg_mod.task_config(self.app.cfg, "organize_bag")
         items = ob_tc.get("items", []) or []
         tpl = ob_tc.get("templates", {}) or {}
+        loopc = ob_tc.get("loop", {}) or {}
+        try:
+            attempts = int(loopc.get("stall_sell_max_attempts", 0))
+        except (TypeError, ValueError):
+            attempts = 0
+        if getattr(self, "var_stall_attempts", None) is not None:
+            try:
+                self.var_stall_attempts.set(str(attempts))
+            except Exception:
+                pass
 
         # 完成度 = 运行真正需要的【必需】模板已标定的数（可选模板不卡就绪，但单独提示还有几项可标）。
         done = sum(1 for k, _n in _REQ_TPLS if tpl.get(k))
@@ -132,6 +153,31 @@ class OrganizeBagPage(ctk.CTkFrame):
         self.lbl_ready.configure(
             text=f"物品 {len(items)} 件；动作按钮 {done}/{total} 已标定" + tail,
             text_color=T.SUCCESS if ready else T.WARN)
+
+    def _on_stall_attempts(self, raw):
+        """保存摆摊出售尝试次数 → tasks.organize_bag.loop.stall_sell_max_attempts。
+        <=0=一直尝试到点「本服上架」后识别不到道具图；>0=最多尝试该次数。非法输入回退已存值。"""
+        try:
+            val = int(float(str(raw).strip()))
+        except (TypeError, ValueError):
+            val = None
+        cfg = cfg_mod.load_config()
+        loopc = (cfg.setdefault("tasks", {}).setdefault("organize_bag", {})
+                    .setdefault("loop", {}))
+        if val is None:
+            try:
+                val = int(loopc.get("stall_sell_max_attempts", 0))
+            except (TypeError, ValueError):
+                val = 0
+            loopc.setdefault("stall_sell_max_attempts", val)
+        else:
+            loopc["stall_sell_max_attempts"] = val
+        cfg_mod.save_config(cfg)
+        self.app.cfg = cfg
+        try:
+            self.var_stall_attempts.set(str(val))
+        except Exception:
+            pass
 
     def _open_organize_calibrate(self):
         """打开整理背包标定（共享命名空间 organize_bag），按 _ob_cal_dialog 去重。"""

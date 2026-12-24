@@ -16,6 +16,7 @@
   find_text_boxes(scene_bgr, keyword, min_conf, exact=True) —— 定位匹配关键词的文字框
   read_line_texts(scene_bgr, min_conf) —— [(原文, 置信度), ...]（整图当一行直接送 rec，跳过二值化/切行）
   find_line_text(scene_bgr, keyword, min_conf, exact=True) —— 直接按整图识别并匹配关键词
+  find_text_boxes_full(scene_bgr, keyword, min_conf, exact=True) —— 完整检测+识别整图文字并定位关键词中心（按钮文字兜底）
   read_texts(scene_bgr, min_conf)    —— [(原文, 置信度, 行中心y), ...]（兼容旧调用）
   contains_text(scene_bgr, keyword)  —— (是否命中, 命中行详情)，用于「通关」这类文字判定
   diagnose_region(...)               —— 读价失败时的诊断图与中间量
@@ -34,6 +35,8 @@ from . import vision
 
 _engine = None
 _init_error = None
+_det_engine = None
+_det_init_error = None
 
 
 def is_available():
@@ -65,6 +68,29 @@ def get_engine():
         _init_error = f"OCR 引擎初始化失败（请确认已安装 rapidocr）：{e}"
         raise RuntimeError(_init_error) from e
     return _engine
+
+
+def get_det_engine():
+    """惰性构造【完整检测+识别】RapidOCR 单例（只用于模板未命中时的文字按钮定位兜底）。
+
+    默认 rec-only 引擎便宜，但必须先按固定几何裁好区域；整窗找任意位置的按钮文字需要
+    det 模型先检测文字框。初始化/单帧比 rec-only 慢，故仅兜底路径按需加载，不拖慢常规识别。"""
+    global _det_engine, _det_init_error
+    if _det_engine is not None:
+        return _det_engine
+    if _det_init_error is not None:
+        raise RuntimeError(_det_init_error)
+    try:
+        from rapidocr import RapidOCR
+        _det_engine = RapidOCR(params={
+            "Global.use_det": True,
+            "Global.use_cls": False,
+            "Global.log_level": "ERROR",
+        })
+    except Exception as e:
+        _det_init_error = f"OCR 检测引擎初始化失败（请确认已安装 rapidocr）：{e}"
+        raise RuntimeError(_det_init_error) from e
+    return _det_engine
 
 
 def _binarize(gray):
@@ -326,6 +352,45 @@ def find_line_text(scene_bgr, keyword, min_conf=0.6, exact=True, target_h=40):
         norm = _norm_text(text)
         if (norm == key) if exact else (key in norm):
             out.append((text, score))
+    return out
+
+
+def find_text_boxes_full(scene_bgr, keyword, min_conf=0.8, exact=True):
+    """整图完整检测+识别，定位文字等于/包含 keyword 的文字框，返回 [(原文, 置信度, 中心x, 中心y), ...]。
+
+    用于模板未标定或未命中时，按按钮文字（如物品详情里的「更多」「摆摊出售」）兜底定位。
+    与 read_text_boxes 的区别：不做 Otsu/切行（复杂游戏画面上容易整图无前景/很慢），直接走
+    RapidOCR det+rec；典型一帧约 1.5s，只在模板 miss 的兜底路径调用。
+    匹配前 NFKC + 去空白；exact=True 要求整框文字完全等于关键词（防把说明/标题里的词误当按钮）。"""
+    if scene_bgr is None or scene_bgr.size == 0:
+        return []
+    key = _norm_text(keyword)
+    if not key:
+        return []
+    engine = get_det_engine()
+    res = engine(scene_bgr)
+    if not res:
+        return []
+    txts = getattr(res, "txts", None) or ()
+    scores = getattr(res, "scores", None) or ()
+    boxes = getattr(res, "boxes", None)
+    if boxes is None:
+        return []
+    out = []
+    for i, text in enumerate(txts):
+        try:
+            score = float(scores[i])
+            if score < min_conf:
+                continue
+            norm = _norm_text(text)
+            if not ((norm == key) if exact else (key in norm)):
+                continue
+            pts = np.asarray(boxes[i], dtype=float).reshape(-1, 2)
+            cx = float(pts[:, 0].mean())
+            cy = float(pts[:, 1].mean())
+        except (IndexError, TypeError, ValueError):
+            continue
+        out.append((str(text), score, cx, cy))
     return out
 
 
