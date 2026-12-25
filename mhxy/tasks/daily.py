@@ -634,6 +634,31 @@ class DailyTask(Task):
             return "队伍已就绪，队长直接跑"
         return "组队 → 队长跑"
 
+    def _collective_start_ctx(self, ctx):
+        """集体步骤启动任务壳用的上下文：绑定【队长窗口】wins[captain_index] 并带 [号N] 日志标签。
+
+        这样 BaseTask.run 里的「启动前确保主界面」就在队长窗口上执行（日志如
+        `[号1] 已确认在主界面，开跑。`），而不是默认取到的所选第一个窗口 wins[0]。
+        没选到窗口/序号越界时回退：无窗口→主 ctx；序号越界→按调用方约定回退首个窗口。"""
+        try:
+            team_tc = ctx.task_cfg("teaming")
+            cap = int(team_tc.get("captain_index", 0) or 0)
+        except Exception:
+            cap = 0
+        try:
+            wins = ctx.select_windows()
+        except Exception:
+            wins = []
+        if not wins:
+            return ctx
+        if not (0 <= cap < len(wins)):
+            cap = 0
+        w = wins[cap]
+        try:
+            return ctx.make_child(w, f"号{self._window_no(w, cap)}")
+        except Exception:
+            return ctx
+
     def _collective_run(self, ctx, task):
         """跑一个多人步，并把「队伍已就绪」在本趟日常内传递下去（跨副本、跨多人步只组一次）。
 
@@ -641,14 +666,14 @@ class DailyTask(Task):
         跳过它自带的组队握手，结束（正常/异常/停止）都在 finally 恢复原值——只改内存、不落盘，
         既不影响后续手动单跑副本/抓鬼，也不影响其它多人任务的独立组队。
         跑完若任务报告队伍可用（task._team_formed，含「本就已在队中」），标记后续多人步一律复用。
-        """
+        任务壳统一用 `_collective_start_ctx(ctx)`（队长窗口+标签）启动，确保主界面也在队长窗口确认。"""
         team_c = ctx.cfg.setdefault("tasks", {}).setdefault("teaming", {})
         orig = bool(team_c.get("skip_team", False))
         reuse = self._team_ready and not orig
         if reuse:
             team_c["skip_team"] = True
         try:
-            task.run(ctx)
+            task.run(self._collective_start_ctx(ctx))
         finally:
             if reuse:
                 team_c["skip_team"] = orig
@@ -725,7 +750,7 @@ class DailyTask(Task):
         ctx.log(f"───── 所有号已汇合，开始集体动作「{title}」 ─────", level="hit")
         try:
             self._any_real_run = True
-            task.run(ctx)
+            task.run(self._collective_start_ctx(ctx))
             if step_name == TEAM_FORM_STEP:
                 # 只有任务壳确认队伍真的组好才置位（失败/超时只告警不抛异常，不能误标，
                 # 否则后续多人步会跳过握手）。契约同副本/抓鬼的 _team_formed。
