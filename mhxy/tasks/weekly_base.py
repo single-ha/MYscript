@@ -266,9 +266,11 @@ class WeeklyBaseTask(Task):
         accepted = False      # 已进入任务场景（本回合）；False=要先领任务
         clean_since = None    # 做任务阶段三样轮询标识全无的累计起点
         clock_cool_until = 0.0
+        clock_retry_at = 0.0   # 小闹钟首击后的补点时刻（首击一次；超时仍未识别到「进入战斗」再补点一次）
         enter_cool_until = 0.0
         leave_cool_until = 0.0
         last_diag = 0.0
+        clock_retry_gap = max(0.0, float(loop.get("clock_retry_gap_sec", 3.0)))
 
         while not ctx.should_stop():
             now = time.time()
@@ -298,9 +300,10 @@ class WeeklyBaseTask(Task):
             # —— 做任务：单帧推进 ——
             if cur is not None:
                 if ui_state.is_present(cur, self.flags, "battle_flag", threshold):
-                    # 战斗中：只等，不打断
+                    # 战斗中：只等，不打断；识别到战斗标识时绝不点小闹钟（并取消待补点）
                     clean_since = None
                     clock_cool_until = 0.0
+                    clock_retry_at = 0.0
                     enter_cool_until = 0.0
                     leave_cool_until = 0.0
                 else:
@@ -317,44 +320,63 @@ class WeeklyBaseTask(Task):
                             clean_since = None
                             fights = 0
                             clock_cool_until = 0.0
+                            clock_retry_at = 0.0
                             enter_cool_until = 0.0
                             leave_cool_until = now + 2.0
                             continue
                     hit = self._match_scene(cur, rect, "enter", threshold)
-                    if hit is not None and now >= enter_cool_until:
-                        self.click_after_hit(ctx, hit[0], hit[1])
-                        fights += 1
-                        ctx.log(f"第 {rounds} 轮第 {fights} 场：点「进入战斗」（{hit[2]:.3f}）。",
-                                level="hit")
+                    if hit is not None:
+                        # 识别到「进入战斗」按钮：优先点它，且不再需要补点小闹钟
+                        clock_retry_at = 0.0
+                        if now >= enter_cool_until:
+                            self.click_after_hit(ctx, hit[0], hit[1])
+                            fights += 1
+                            ctx.log(f"第 {rounds} 轮第 {fights} 场：点「进入战斗」（{hit[2]:.3f}）。",
+                                    level="hit")
+                            clean_since = None
+                            enter_cool_until = now + 2.0
+                            clock_cool_until = 0.0
+                            self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
+                            continue
+                    # 画面里识别到「进入战斗」按钮（哪怕还在点击冷却中）就不点小闹钟。
+                    clock_hit = (None if hit is not None
+                                 else self._match_scene(cur, rect, "clock", threshold))
+                    if clock_retry_at > 0.0 and now >= clock_retry_at:
+                        # 首击后超 clock_retry_gap_sec（默认3s）仍没识别到「进入战斗」→ 补点一次；
+                        # 画面里找不到小闹钟/已进战斗（外层 battle_flag 分支）不盲点。
+                        if clock_hit is not None:
+                            self.click_after_hit(ctx, clock_hit[0], clock_hit[1])
+                            ctx.log(f"点「小闹钟」寻路（{clock_hit[2]:.3f}，"
+                                    f"超 {clock_retry_gap:g}s 未见「进入战斗」，补点一次）。", level="hit")
+                            clock_cool_until = now + clock_cooldown
+                            enter_cool_until = 0.0
+                        clock_retry_at = 0.0
                         clean_since = None
-                        enter_cool_until = now + 2.0
-                        clock_cool_until = 0.0
-                        self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
                         continue
-                    hit = self._match_scene(cur, rect, "clock", threshold)
-                    if hit is not None and now >= clock_cool_until:
-                        self.click_after_hit(ctx, hit[0], hit[1])
-                        # 连点两次（与抓鬼/秘境同款）：任务栏小闹钟首击常被游戏当成「聚焦/选中」吞掉，
-                        # 隔 nav_double_gap_sec（默认 0.3s）在同坐标补击一次才真正触发寻路。
-                        double_gap = float(loop.get("nav_double_gap_sec", 0.3))
-                        if double_gap > 0:
-                            self._interruptible_sleep(ctx, self._jitter(double_gap, ctx))
-                            ctx.mouse.click(hit[0], hit[1])
-                        ctx.log(f"点「小闹钟」寻路（{hit[2]:.3f}，已连点两次）。", level="hit")
+                    if clock_hit is not None and now >= clock_cool_until:
+                        # 小闹钟先只点一次，不连点；3s 内识别到「进入战斗」或战斗标识就不会再补点。
+                        self.click_after_hit(ctx, clock_hit[0], clock_hit[1])
+                        ctx.log(f"点「小闹钟」寻路（{clock_hit[2]:.3f}）。", level="hit")
+                        clock_retry_at = now + clock_retry_gap
                         clean_since = None
                         clock_cool_until = now + clock_cooldown
                         enter_cool_until = 0.0
                         continue
-                    # 三样轮询标识全无：累计，满 clean_need_sec = 本轮完成 → 开新一轮
-                    if clean_since is None:
-                        clean_since = now
-                    if now - clean_since >= clean_need:
-                        ctx.log(f"战斗标识/进入战斗/小闹钟已消失 {clean_need:.0f}s，"
-                                f"判定第 {rounds} 轮完成，开新一轮。", level="hit")
-                        self._back_to_main(ctx)
-                        accepted = False
+                    # 等补点小闹钟期间（尚未到 3s）/「进入战斗」按钮仍在时，不累计「三样全无」，
+                    # 避免被误判本轮完成。注意不能直接 continue：要继续走到循环底部 sleep，否则会空转。
+                    if hit is not None or clock_retry_at > 0.0:
                         clean_since = None
-                        continue
+                    else:
+                        # 三样轮询标识全无：累计，满 clean_need_sec = 本轮完成 → 开新一轮
+                        if clean_since is None:
+                            clean_since = now
+                        if now - clean_since >= clean_need:
+                            ctx.log(f"战斗标识/进入战斗/小闹钟已消失 {clean_need:.0f}s，"
+                                    f"判定第 {rounds} 轮完成，开新一轮。", level="hit")
+                            self._back_to_main(ctx)
+                            accepted = False
+                            clean_since = None
+                            continue
 
             # 空闲节流：报进度（区分「等战斗打」与「等三样全无判完成」）
             if now - last_diag >= 15.0:

@@ -22,7 +22,12 @@ class MazeTowerTask(WeeklyBaseTask):
     # 基于父类去掉 claim_task，再追加 leave_maze_tower（仅迷魂塔用）
     _BASE_WO_CLAIM = without_templates(WeeklyBaseTask.CALIBRATION, "claim_task")
     CALIBRATION = dict(_BASE_WO_CLAIM)
-    CALIBRATION["templates"] = list(_BASE_WO_CLAIM.get("templates", [])) + [
+    # 迷魂塔里 enter 模板实际是「确定传送」按钮：只改本任务向导显示名/说明，模板键仍为 enter（兼容旧标定）。
+    CALIBRATION["templates"] = [
+        (("enter", "确定传送", "迷魂塔场景里点它确认传送的「确定传送」按钮")
+         if row[0] == "enter" else row)
+        for row in _BASE_WO_CLAIM.get("templates", [])
+    ] + [
         ("leave_maze_tower", "离开迷魂塔", "迷魂塔场景内的「离开迷魂塔/退出」按钮。"
          "一般在迷魂塔一轮完成、结算或退出界面出现时弹出，框按钮本身、要独特。"),
     ]
