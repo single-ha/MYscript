@@ -181,7 +181,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
                 if not p or vision.load_template(p) is None:
                     problems.append(f"组队模板『{tk}』缺失 —— 请在「任务配置」页「组队（共享）」卡点「标定」裁图")
 
-        # 跑完解散已迁至「日常」页集中控制（tasks.teaming.auto_disband），副本自身不再解散。
+        # 副本自身不做跑完解散；需要解散时由日常流程里的显式「解散队伍」步骤执行。
 
         regions = tc.get("regions", {})
         if not regions.get("activity_list"):
@@ -333,7 +333,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
         # —— 队长跑副本流程（侠士进副本后还要轮询各**队员**点确认；队长不点）——
         self._interruptible_sleep(ctx, self._jitter(0.8, ctx))
         self._run_dungeon(cap_child, assignments, loop, regions, threshold)
-        # 跑完解散已迁至「日常」页集中控制（见 _disband_after_multi），副本跑完不再自动解散。
+        # 副本跑完不再自动解散；需要解散时由日常流程里的显式「解散队伍」步骤执行。
 
     # ==================================================================
     # 副本流程（普通=蹈海去线性；侠士进副本后多一段确认轮询，只等各队员）

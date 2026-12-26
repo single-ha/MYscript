@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """任务配置页：单人/多人全部任务的「参数 + 标定」收拢到一个界面，无任何运行入口。
 运行唯一入口在「日常」页。页面可滚动：单人任务区(8卡) + 多人任务区(刷副本/抓鬼 2卡)。
-组队设置（已组队 skip_team / 跑完解散 auto_disband）在「日常」页设置区（存共享 tasks.teaming）；
+组队设置（已组队 skip_team 等）存共享 tasks.teaming；解散队伍由日常流程里的显式「解散队伍」步骤执行；
 「已组队」开关另在「周常」页组队设置卡（同一份配置，用户拍板保留）。
 参数改动即保存（输入框失焦/回车即写回 config），标定/刷新即点即做。"""
 
@@ -140,8 +140,8 @@ class ConfigPage(ctk.CTkFrame):
 
         # 多人任务区
         row = self._section(scroll, row, "multi", "👥 多人任务 · 集体组队跑",
-                            "组队设置（已组队 / 跑完解散）在「日常」页设置区；副本的勾选与排队"
-                            "在该页「刷副本」步。")
+                            "组队设置（已组队）存共享 tasks.teaming；解散队伍用日常流程里的"
+                            "「解散队伍」步骤；副本的勾选与排队在该页「刷副本」步。")
         for cls in _MULTI_CARDS:
             c = cls(scroll, self.app)
             c.grid(row=row, column=0, sticky="ew", padx=2, pady=(0, 12))

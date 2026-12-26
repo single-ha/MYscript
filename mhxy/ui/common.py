@@ -627,7 +627,7 @@ def teaming_ns(cfg):
 
 class TeamSettingsCard(ctk.CTkFrame):
     """多人任务共用的「组队设置」卡片：「已组队」开关（队长/队长ID 统一在配置页/工具页入口选）。
-    「跑完解散队伍」开关已迁到「日常」页（见 DailyPage.var_disband，存共享 tasks.teaming.auto_disband）。
+    解散队伍不再自动执行：日常流程里显式放「解散队伍」步骤才会解散。
     控件读写共享 tasks.teaming 命名空间，故各多人任务页只需嵌这一张卡、零重复；
     on_change 回调让宿主页刷新自己的标定状态。"""
 

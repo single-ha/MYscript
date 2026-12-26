@@ -125,7 +125,7 @@ class ZhuaguiTask(Task):
                 if not p or vision.load_template(p) is None:
                     problems.append(f"组队模板『{tk}』缺失 —— 请在「任务配置」页「组队（共享）」卡点「标定」裁图")
 
-        # 跑完解散已迁至「日常」页集中控制（tasks.teaming.auto_disband），抓鬼自身不再解散。
+        # 抓鬼自身不做跑完解散；需要解散时由日常流程里的显式「解散队伍」步骤执行。
 
         regions = tc.get("regions", {})
         if not regions.get("activity_list"):
@@ -234,7 +234,7 @@ class ZhuaguiTask(Task):
         # —— 第二步：队长跑抓鬼循环（N 轮）——
         self._interruptible_sleep(ctx, self._jitter(0.8, ctx))
         self._run_rounds(cap_child, assignments, loop, regions, threshold)
-        # 跑完解散已迁至「日常」页集中控制（见 daily._disband_after_multi），抓鬼跑完不再自动解散。
+        # 抓鬼跑完不再自动解散；需要解散时由日常流程里的显式「解散队伍」步骤执行。
 
     # ------------------------------------------------------------------
     # 队长抓鬼循环（线性、阻塞式；每轮= 领任务 → 连打 n 场战斗 → 领下一轮/收尾）

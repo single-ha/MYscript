@@ -4,7 +4,7 @@
 定位（用户拍板）：本页**不再管理日常流程**——没有开始/停止按钮、没有时间上限/关机/定时/
 整理背包/已组队等设置开关、没有勾选、整组开关、拖拽排序、执行序号与执行链摘要。
 这些分别在：
-  · 整条龙怎么跑（开始日常、时间上限、跑完关机、定时、整理背包、已组队、跑完解散…）
+  · 整条龙怎么跑（开始日常、时间上限、跑完关机、定时、整理背包、已组队…）
         → 起始页「🐉 日常任务」卡（ui/daily_card.py 的 DailyRunCard）；
   · 流程怎么编排（哪些任务进流程、组队/解散、定时/整理/关机伪步骤、拖拽排序、增删改）
         → 起始页「🐉 日常任务」卡右上角「修改」打开的「日常流程控制」二级弹窗
@@ -618,7 +618,7 @@ class DailyPage(ctk.CTkFrame):
         """单跑用运行配置：只改内存深拷贝，绝不触盘。steps=只含这一个任务（整步语义；
         5 个副本子任务=只含该子任务名，引擎据此只集体刷那一本）。
         同时忽略整链设置：单跑只按这个任务自己的流程走——不套整体时间上限、绝不跑完关机、
-        不做定时等待、不按「跑完解散」收尾解散、不触发整理背包步骤/自动整理；「已组队」是当前会话的
+        不做定时等待、不触发整理背包步骤/自动整理；「已组队」是当前会话的
         组队条件、属于共享组队设置，不动。抓鬼单跑额外用日常页的「单跑轮数」single_rounds 在内存
         顶替 max_rounds（只影响这一趟单跑，不改整链抓鬼轮数）。"""
         run_cfg = copy.deepcopy(cfg)
@@ -631,7 +631,6 @@ class DailyPage(ctk.CTkFrame):
         loop["time_limit_min"] = 0          # 不套整条龙的整体时间上限
         loop["shutdown_after"] = False      # 单跑绝对不触发「跑完关机」
         loop.pop("schedule", None)          # 不做定时等待
-        run_cfg.setdefault("tasks", {}).setdefault("teaming", {})["auto_disband"] = False
         run_cfg.setdefault("tasks", {}).setdefault("organize_bag", {})["auto_organize"] = False
         if name == "zhuagui":
             # 抓鬼单跑用「日常页单跑轮数」single_rounds（独立于整链的 max_rounds）：只在这份内存

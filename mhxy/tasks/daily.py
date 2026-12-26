@@ -16,9 +16,8 @@
         故是【集体屏障】：各窗口在自己的链里走到这一步就【停靠等待】，直到所有未完成的号都汇合到
         这一步，才集体跑一次（组队→队长线性跑完），跑完一起放行。
         多人组固定排在单人组前面（用户拍板去掉两区排序），steps 全局有序=执行顺序。
-  · 单人任务组在本趟流程中 → 多人步跑完转入单人步前【强制解散】队伍（单人步=每窗口独立链，
-    残留队伍会干扰视角/点名；「日常」页的「跑完多人任务后解散队伍」开关随之强制打开并锁定）。
-    整条链只有多人步、后面没有单人步时，才按该开关决定是否收尾解散。
+  · 多人步跑完后【不再自动解散】队伍（后续接单人任务组也保留队伍）；只有流程里显式放了
+    「解散队伍」步骤（team_disband）时，走到该步才执行解散。多人步之间继续复用已组好的队伍。
 
 「刷副本」步指向**副本中枢当前勾选的全部副本**（tasks.dungeon.selected，is_dungeon 列表，按勾选顺序），
 逐个跑它们各自的「先组队再跑流程」，而非 DungeonTask 本身（那只组队即停）；选哪些副本/顺序/队长/标定都在「刷副本」页。
@@ -47,7 +46,6 @@ from .dungeon_base import DUNGEON_NS
 from ..core import recorder
 from ..core.config import SINGLE_TASK_ORDER
 from ..core import window as win_mod
-from ..core.teaming import TeamFormation
 from ..ui import ui_state
 
 # 可进日常的任务（这些都有明确「完成条件」、会自动结束）。抢关注 sniper 不在此列。
@@ -299,10 +297,6 @@ class DailyTask(Task):
                     + " —— 各号走到它就汇合等待，组队/多人任务/解散/定时由主流程集体执行后一起放行。")
         if multi:
             ctx.log("各号独立推进单人任务链，谁先跑完谁先进下一个，互不等待。")
-        seq_steps = [n for n in steps if getattr(get_task(n), "CHAIN_SEQUENTIAL", False)]
-        if seq_steps and multi:
-            ctx.log("其中 " + "、".join(self._title_of(n, ctx) for n in seq_steps)
-                    + " 按逐号顺序执行：一个号完整跑完再轮下一个号，不做跨号轮转。")
         if time_limit > 0:
             ctx.log(f"整体时间上限 {time_limit:g} 分钟（仅安全网；正常按各任务自身条件跑完）。")
 
@@ -327,26 +321,8 @@ class DailyTask(Task):
                     self._run_team_step(ctx, cur)
                 else:
                     self._run_collective(ctx, cur)
-                    # —— 多人组跑完 → 后续若是单人任务：必须先解散（单人步=每窗口
-                    # 独立链，残留队伍会干扰视角/点名，强制解散、无视开关）；下一个动作仍是
-                    # 多人任务/组队步骤 → 保留队伍复用（不重复组队）；下一个动作是显式
-                    # 「解散队伍」→ 交给该步骤，这里不再自动解散，避免重复。同一任务可在
-                    # 流程里出现多次（如 抓鬼→宝图→抓鬼）：中间夹单人步时解散后，后面
-                    # 再遇到多人步会按 _team_ready=False 重新组队。
-                    # 定时步骤不改变「后面有没有单人任务」的判断（旧版它在链首，不在多人步之后）。
-                    rest = [s for s in steps[parked[0]["idx"] + 1:] if s != FLOW_TIMING_STEP]
-                    next_action = next((s for s in rest
-                                        if s in CHAINABLE or s in TEAM_STEPS), None)
-                    explicit_disband = (next_action == TEAM_DISBAND_STEP)
-                    if next_action is not None and not explicit_disband:
-                        if next_action not in MULTI_BARRIER and next_action != TEAM_FORM_STEP:
-                            self._disband_after_multi(ctx, wctxs, has_single=True)
-                    elif rest and not explicit_disband:
-                        # 后面只剩整理背包等非任务步骤（旧口径：仍有后续步骤 → 转单人前强制解散）
-                        self._disband_after_multi(ctx, wctxs, has_single=True)
-                    elif (not rest and not explicit_disband
-                          and bool(ctx.task_cfg("teaming").get("auto_disband", False))):
-                        self._disband_after_multi(ctx, wctxs, has_single=False)
+                    # 多人步跑完不再自动解散：转入后续单人任务组也保留队伍复用；
+                    # 只有流程里显式安排「解散队伍」步骤时，由该步骤执行解散。
                 for c in parked:
                     self._advance(c, steps)
                 continue
@@ -765,8 +741,8 @@ class DailyTask(Task):
         """集体跑一次「多人步」：组队 → 队长线性跑完（→可选解散）。用主 ctx（任务自带 select+组队）。
         阻塞执行，期间各队员号在屏障上待命（本就在队伍里被传送/自动战斗）。
         组队只在「本趟第一个真正跑的多人步」做一次，后续多人步复用同一队伍（见 _collective_run）：
-        队伍要活到最后一个多人步跑完才解散（_disband_after_multi），中途重跑组队既徒增耗时，
-        队长已在队中还会让「创建队伍」落空。dungeon=把勾选的全部副本按勾选顺序一个个刷完；
+        中途重跑组队既徒增耗时，队长已在队中还会让「创建队伍」落空；多人步跑完后保留队伍，
+        只有流程里显式「解散队伍」步骤才会解散。dungeon=把勾选的全部副本按勾选顺序一个个刷完；
         zhuagui=抓鬼一次。"""
         if step_name == "dungeon":
             self._run_collective_dungeons(ctx)
@@ -872,45 +848,6 @@ class DailyTask(Task):
             if done < total:
                 ctx.log(f"─── 副本 {i}/{total}「{title}」完成，接下一个副本 ───", level="hit")
         ctx.log(f"刷副本汇总：{done}/{total} 个副本完成。", level="hit" if done == total else "warn")
-
-    def _disband_after_multi(self, ctx, wctxs, has_single=False):
-        """多人步跑完后决定并执行一次解散。has_single=True=后面就是单人任务组（单人步在队伍外跑，
-        残留队伍会干扰视角/点名）→ 【强制解散】，无视「跑完解散」开关；has_single=False=整条链已到此
-        结束，仅当用户勾了「跑完多人任务后解散队伍」才收尾解散。解散对「本就不在队」的号也安全收尾。
-        单开/不足 2 个号直接跳过；失败只记日志，不阻塞整条龙。"""
-        self.current_log_source = None   # 解散/收尾类日志回退「日常」标签
-        if ctx.should_stop():
-            return
-        if len(wctxs) < 2:
-            if has_single:
-                self._team_ready = False    # 转入单人阶段：后面再遇多人步需重新组队
-            return
-        team_tc = ctx.task_cfg("teaming")
-        if not has_single and not team_tc.get("auto_disband", False):
-            ctx.log("多人任务已全部跑完（本次为最后一段），未勾「解散队伍」，保留队伍。", level="warn")
-            return
-        if not (team_tc.get("templates", {}) or {}).get("team_quit"):
-            ctx.log(("解散队伍需先在「任务配置」页「组队（共享）」卡标定「退出队伍」模板 —— 单人任务必须在队伍外跑，"
-                     "本次未解散，单人任务可能受影响。") if has_single
-                    else "解散队伍需先在「任务配置」页「组队（共享）」卡标定「退出队伍」模板 —— 本次保留队伍。", level="warn")
-            return
-        reason = ("后面是单人任务组，单人步必须在队伍外跑，强制解散") if has_single \
-                 else "已勾选「跑完多人任务后解散队伍」，收尾解散"
-        ctx.log(f"───── 多人任务全部完成，{reason} ─────", level="warn")
-        try:
-            cap = int(team_tc.get("captain_index", 0) or 0)
-            cap_child = wctxs[cap] if 0 <= cap < len(wctxs) else wctxs[0]
-            assignments = [(cap_child, TeamFormation.ROLE_CAPTAIN)] + \
-                          [(wc, TeamFormation.ROLE_MEMBER) for wc in wctxs if wc is not cap_child]
-            team = TeamFormation(ctx, assignments, team_tc, dry_run=False)
-            ok, reason = team.run_disband()
-            if ok:
-                self._team_ready = False
-                ctx.log("队伍已解散，开始单人任务。", level="hit")
-            else:
-                ctx.log(f"解散队伍未完成（{reason}），继续后续任务。", level="warn")
-        except Exception as e:
-            ctx.log(f"解散队伍异常：{e}，继续后续任务。", level="warn")
 
     def _maybe_shutdown(self, ctx):
         """「跑完关机」：整条龙全部跑完且本趟有实跑任务后，先进关机倒计时——
