@@ -2,7 +2,8 @@
 """抢非珍品页。独立页面类，挂在「工具 → 商城」分类下（与抢关注并列的卡片入口）。
 
 与抢关注页的区别：本页没有监控清单，改为填「目标限价 + 购买个数 + 演练开关」，
-标定走 CalibrateDialog（价格列区域 + 坊/摊刷新标识 + 确认按钮；读价用 OCR，无需框数字）。
+标定走 CalibrateDialog（价格列区域 + 可选确认按钮；读价用 OCR，无需框数字；
+「坊」「摊」刷新标识与「摆摊界面标识」在任务配置页公共标定，与抢关注共用）。
 """
 
 import copy
@@ -148,11 +149,13 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
             "1. 在上方「选择窗口：」处勾选本任务要操作的号（可多选；仅本次界面勾选，不写入配置文件，"
             "每次运行前勾一下即可）。未勾选无法启动；多选时逐号轮流刷新。\n"
             "2. 游戏里打开要抢物品的【商品在售列表页】（本任务不自动进商城、不切页）。\n"
-            "3. 点「标定 / 价格列」：框好价格数字所在的一整列，顺手标好「坊/摊」刷新标识与（可选的）"
-            "确认购买按钮。读价已改用 OCR，无需再逐个框选数字 0~9。\n"
+            "3. 点「标定 / 价格列」：框好价格数字所在的一整列，顺手标好（可选的）确认购买按钮。"
+            "读价已改用 OCR，无需再逐个框选数字 0~9；「坊」「摊」刷新标识与「摆摊界面标识」请到"
+            "「任务配置」页「公共区域（全局共享）」标定（与抢关注共用同一套）。\n"
             "4. 填目标限价和购买个数，建议先开演练模式跑几轮，看日志读出的价格对不对；"
             "读不出时日志会给出 OCR 诊断图路径。\n"
-            "5. 确认无误后关掉演练，点开始：脚本按「坊→摊」循环刷新，发现低于限价的最低价那行就秒买。"
+            "5. 确认无误后关掉演练，点开始：脚本按「坊→摊」循环刷新，发现低于限价的最低价那行就秒买；"
+            "下单前（含演练模式）会先确认仍在摆摊界面，不在则视为不是目标道具并忽略本次结果。"
         )
         lbl = ctk.CTkLabel(tip, text=tips, font=self.fonts["body"], text_color=T.TEXT_DIM,
                            justify="left", anchor="w")
@@ -229,6 +232,11 @@ class SnipeNonpremiumPage(ctk.CTkFrame):
             dh, dm = 0, 0
         loopc["delay_hours"], loopc["delay_minutes"] = dh, dm
 
+        # 存盘前剥掉 task_config 叠加的公共区域/公共模板（坊/摊/摆摊界面标识等归 tasks.shared 所有）
+        for k in cfg_mod.EXCLUSIVE_SHARED_REGIONS:
+            (tc.get("regions") or {}).pop(k, None)
+        for k in cfg_mod.SHARED_TPL_KEYS:
+            (tc.get("templates") or {}).pop(k, None)
         cfg_mod.set_task_config(cfg, self.TASK_NAME, tc)
         cfg_mod.save_config(cfg)
         self.app.cfg = cfg

@@ -89,6 +89,15 @@ FLAG_NEXT_MAP_TPL_KEY = "flag_next_map"
 # （base._handle_hpmp_purchase 第 2 步「购买」）共用同一张，标一次全通用。不进 SHARED_TPL_KEYS：
 # 抢关注与守卫都像读 shop_icon 那样直接读 tasks.shared.templates（旧 sniper 值保留兼容兜底）。
 BUY_BUTTON_TPL_KEY = "buy_button"
+# 摆摊界面公共标识（存 tasks.shared.templates，公共标定；抢关注与抢非珍品共用同一套）：
+#   market_ui=摆摊界面标识（摆摊/关注列表界面独有元素：抢关注进场判断是否已在摆摊界面、
+#     抢非珍品下单前确认当前在摆摊界面）；refresh_1=「坊」标识、refresh_2=「摊」标识（刷新点击）。
+# 原在抢关注/抢非珍品各自标定里，2026-12-26 统一迁公共标定，task_config 叠加注入两个任务 templates
+# （旧标定由 _migrate_shared_sniper_refresh 搬走）。
+MARKET_UI_TPL_KEY = "market_ui"
+REFRESH_1_TPL_KEY = "refresh_1"
+REFRESH_2_TPL_KEY = "refresh_2"
+SHARED_MARKET_TPL_KEYS = (MARKET_UI_TPL_KEY, REFRESH_1_TPL_KEY, REFRESH_2_TPL_KEY)
 # 红/蓝不足「补充」弹窗的专属标识（存 tasks.shared.templates.hpmp_popup，公共标定，可选）：
 # 弹窗上独有的一块画面元素（标题/图标等）。守卫认出它 = 走「点确定(gg_next)→进购买界面」老形态——
 # 只看到「确定按钮」gg_next 不会误触发（那本是抓鬼每轮结束都出现的按钮）。
@@ -140,14 +149,18 @@ SHARED_TPL_LABELS = {"battle_flag": "战斗界面标志", "clock": "小闹钟(�
                       DAILY_ACTIVITY_TAB_TPL_KEY: "日常活动标签",
                       POPUP_CLOSE_TPL_KEY: "弹窗关闭按钮(×)",
                       PANEL_CLOSE_TPL_KEY: "面板关闭按钮(×)",
-                      BACK_CLOSE_TPL_KEY: "返回主界面关闭按钮(×)"}
+                      BACK_CLOSE_TPL_KEY: "返回主界面关闭按钮(×)",
+                      MARKET_UI_TPL_KEY: "摆摊界面标识",
+                      REFRESH_1_TPL_KEY: "「坊」标识",
+                      REFRESH_2_TPL_KEY: "「摊」标识"}
 # 共享模板键常量（用于标定对话框与配置卡片计数对齐）
 JOIN_DONE_TPL_KEY = "join_done"
 # 需要把共享模板叠加进任务 templates 的键（战斗标识 + 小闹钟 + 挖宝「使用」按钮 + 抓鬼确定/提醒取消
-# + 通用「参加」按钮；shop/activity 由 ui_state 直接读 shared，不叠加，避免无谓污染各任务模板配置）。
-# calibrate_dialog._save 写任务命名空间时会剥掉这些键防止回写冗余。
+# + 通用「参加」按钮 + 摆摊界面/坊/摊标识；shop/activity 由 ui_state 直接读 shared，不叠加，避免无谓污染
+# 各任务模板配置）。calibrate_dialog._save 写任务命名空间时会剥掉这些键防止回写冗余。
 SHARED_TPL_KEYS = (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY,
-                   GG_NEXT_TPL_KEY, GG_CANCEL_TPL_KEY, JOIN_BUTTON_TPL_KEY)
+                   GG_NEXT_TPL_KEY, GG_CANCEL_TPL_KEY, JOIN_BUTTON_TPL_KEY,
+                   MARKET_UI_TPL_KEY, REFRESH_1_TPL_KEY, REFRESH_2_TPL_KEY)
 
 # 值可存多张模板（列表）的共享模板键：标定时反复框选追加，运行时逐张匹配、命中任一即用。
 # 目前只有「返回主界面关闭按钮」——游戏里各种×样式差异大，一张认不全。
@@ -618,8 +631,7 @@ DEFAULT_CONFIG = {
                 "buy_button": None,
                 "confirm_button": None
             },
-            "templates": {               # 抢关注私有模板（标定向导裁图写入，tm_ 前缀）
-                "market_ui": None        # 「摆摊界面标识」（可选）：标了启动先判是否已在摆摊界面，是则跳过进场直接刷新；不标=每次自动进商城
+            "templates": {               # 抢关注私有模板（摆摊界面标识/「坊」/「摊」已迁 tasks.shared.templates 公共标定）
             },
             "candidates": [],            # 标定向导框选的候选装备 [{name, template}]
             "watchlist": []              # 监控清单 [{name, template, max_price, enabled}]；enabled=页面开关，关闭则执行时不监控
@@ -646,9 +658,7 @@ DEFAULT_CONFIG = {
                 "price_region": None,           # 价格列区域 [x,y,w,h]（相对窗口），逐行读价的范围（必标）
                 "listing": None                 # 点击商品行的区域（可选，留空=按价格行左端点击）
             },
-            "templates": {                      # 全部由标定向导写入；读价已改 OCR，不再有数字模板
-                "refresh_1": None,              # 「坊」标识（刷新第 1 步）
-                "refresh_2": None,              # 「摊」标识（刷新第 2 步）
+            "templates": {                      # 只留任务私有模板；坊/摊/摆摊界面标识走公共标定 tasks.shared.templates
                 "confirm_button": None          # 「确认购买」按钮（可选；购买按钮走公共标定 buy_button）
             }
         },
@@ -954,6 +964,9 @@ DEFAULT_CONFIG = {
                 "mp_potion": None,       # 蓝药图标（背包里的样子）：同上，开背包找到即双击一瓶
                 "gg_cancel": None,       # 抓鬼提醒弹窗「取消」按钮（可选）：领任务后概率弹窗，命中点掉防挡画面
                 "buy_button": None,      # 通用「购买」按钮（原抢关注 sniper 的购买按钮，已迁公共）：抢关注下单 + 红/蓝补充守卫第 2 步共用
+                "market_ui": None,       # 摆摊界面标识（可选；抢关注进场判断 + 抢非珍品下单前确认在摆摊界面共用）
+                "refresh_1": None,       # 「坊」标识（抢关注/抢非珍品刷新第 1 步共用）
+                "refresh_2": None,       # 「摊」标识（抢关注/抢非珍品刷新第 2 步共用）
                 # 红/蓝补充关商城/关背包复用 panel_close（面板「×」，没标则 Esc 兜底），不再用 flag_next_map 点「使用」。
             },
         },
@@ -1247,6 +1260,8 @@ def load_config():
     if _migrate_shared_zhuagui_next(cfg):
         save_config(cfg)
     if _migrate_shared_buy_button(cfg):
+        save_config(cfg)
+    if _migrate_shared_sniper_refresh(cfg):
         save_config(cfg)
     if _migrate_shared_join_button(cfg):
         save_config(cfg)
@@ -1778,6 +1793,59 @@ def _migrate_shared_buy_button(cfg):
     if old and "buy_button" in stpl:
         stpl.pop("buy_button", None)
         changed = True
+    return changed
+
+
+def _migrate_shared_sniper_refresh(cfg):
+    """摆摊界面标识 / 「坊」/ 「摊」标识迁公共标定（tasks.shared.templates）的一次性迁移。
+
+    抢关注旧位置 tasks.sniper.templates.{market_ui,refresh_1,refresh_2} 搬到 shared 同名键，
+    并清掉 tasks.sniper 与 tasks.snipe_nonpremium 命名空间里的旧指针键（两任务共用公共标定）。
+    抢非珍品旧键因任务在 TASK_SCOPED_TPL_TASKS 下，落盘为 templates/tm_snipe_nonpremium_<key>.png；
+    若公共键还缺且抢关注旧键也没有，best-effort 把抢非珍品旧图复制到 shared 默认路径并挂指针。
+    返回是否改动（改动由 load_config 存盘）。"""
+    tasks = cfg.get("tasks") or {}
+    shared = tasks.get("shared")
+    if not isinstance(shared, dict):
+        shared = {}
+        tasks["shared"] = shared
+    st = shared.get("templates")
+    if not isinstance(st, dict):
+        st = {}
+        shared["templates"] = st
+    sniper_tpl = (tasks.get("sniper") or {}).get("templates")
+    np_tpl = (tasks.get("snipe_nonpremium") or {}).get("templates")
+    changed = False
+    for key in SHARED_MARKET_TPL_KEYS:
+        if not st.get(key):
+            old_sniper = sniper_tpl.get(key) if isinstance(sniper_tpl, dict) else None
+            old_np = np_tpl.get(key) if isinstance(np_tpl, dict) else None
+            target = old_sniper
+            if not target and old_np:
+                norm = str(old_np).replace("\\", "/")
+                default_rel = task_template_rel("shared", key)
+                if norm == default_rel:
+                    target = old_np
+                else:
+                    src = Path(norm) if Path(norm).is_absolute() else PROJECT_ROOT / norm
+                    dst = PROJECT_ROOT / default_rel
+                    copied = False
+                    if src.exists():
+                        try:
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(str(src), str(dst))
+                            copied = True
+                        except OSError:
+                            copied = False
+                    target = default_rel if (copied or dst.exists()) else old_np
+            if target:
+                st[key] = target
+                changed = True
+        # 清理抢关注 / 抢非珍品里的旧键（含 None 占位），公共标定成为唯一来源。
+        for owner in (sniper_tpl, np_tpl):
+            if isinstance(owner, dict) and key in owner:
+                owner.pop(key, None)
+                changed = True
     return changed
 
 

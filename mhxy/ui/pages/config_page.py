@@ -17,7 +17,8 @@ from ...core.config import (ACTIVITY_UI_TPL_KEY, BACK_CLOSE_TPL_KEY, BATTLE_FLAG
                              CLOCK_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY,
                              GG_CANCEL_TPL_KEY, GG_NEXT_TPL_KEY, HPMP_POPUP_TPL_KEY,
                              JOIN_BUTTON_TPL_KEY, JOIN_DONE_TPL_KEY,
-                             MAIN_ICON_TPL_KEYS, PANEL_CLOSE_TPL_KEY, POPUP_CLOSE_TPL_KEY,
+                             MAIN_ICON_TPL_KEYS, MARKET_UI_TPL_KEY, PANEL_CLOSE_TPL_KEY,
+                             POPUP_CLOSE_TPL_KEY, REFRESH_1_TPL_KEY, REFRESH_2_TPL_KEY,
                              SHARED_REGION_KEYS, SINGLE_TASK_ORDER)
 from ...core.teaming import TEAM_CALIB_TPL_KEYS, TEAM_REQUIRED_REGIONS
 from ...tasks import get_task
@@ -288,7 +289,7 @@ class ConfigPage(ctk.CTkFrame):
 
 
 class SharedCalibrationCard(ctk.CTkFrame):
-    """共享区域标定卡：活动/背包列表、战斗标识、小闹钟、「确定」/「购买」/「使用」按钮、红/蓝补充弹窗标识、主界面图标共用。"""
+    """共享区域标定卡：活动/背包列表、战斗标识、小闹钟、「确定」/「购买」/「使用」按钮、摆摊界面/「坊」/「摊」标识、红/蓝补充弹窗标识、主界面图标共用。"""
 
     def __init__(self, master, app):
         super().__init__(master, fg_color="transparent")
@@ -308,7 +309,7 @@ class SharedCalibrationCard(ctk.CTkFrame):
         txt = ctk.CTkFrame(head, fg_color="transparent")
         txt.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(txt, text="公共区域（全局共享）", font=self.fonts["h2"], text_color=T.TEXT).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(txt, text="活动列表/活动卡片大小/背包列表、战斗标识、小闹钟、「确定」/「购买」/「使用」按钮、红/蓝补充弹窗标识、主界面图标：标一次全任务通用。",
+        ctk.CTkLabel(txt, text="活动列表/活动卡片大小/背包列表、战斗标识、小闹钟、「确定」/「购买」/「使用」按钮、摆摊界面标识/「坊」「摊」标识、红/蓝补充弹窗标识、主界面图标：标一次全任务通用。",
                      font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left", anchor="w").grid(
             row=1, column=0, sticky="ew", pady=(2, 0))
         btns = ctk.CTkFrame(head, fg_color="transparent")
@@ -343,10 +344,11 @@ class SharedCalibrationCard(ctk.CTkFrame):
             req_regions = SHARED_REGION_KEYS
             opt_regions = ()
             req_tpl_keys = (BATTLE_FLAG_TPL_KEY, CLOCK_TPL_KEY, FLAG_NEXT_MAP_TPL_KEY,
-                            GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY)
+                            GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY,
+                            REFRESH_1_TPL_KEY, REFRESH_2_TPL_KEY)
             opt_tpl_keys = ((HPMP_POPUP_TPL_KEY, GG_CANCEL_TPL_KEY) + (JOIN_BUTTON_TPL_KEY, JOIN_DONE_TPL_KEY)
                             + MAIN_ICON_TPL_KEYS
-                            + (POPUP_CLOSE_TPL_KEY, PANEL_CLOSE_TPL_KEY, BACK_CLOSE_TPL_KEY,
+                            + (MARKET_UI_TPL_KEY, POPUP_CLOSE_TPL_KEY, PANEL_CLOSE_TPL_KEY, BACK_CLOSE_TPL_KEY,
                                ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY))
 
         req_reg_done = sum(1 for k in req_regions if sreg.get(k))

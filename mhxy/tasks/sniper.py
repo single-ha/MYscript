@@ -31,14 +31,12 @@ class SniperTask(Task):
             ("market_tab_region", "商城标签页区域", "摆摊界面顶部一横排页签所在的滚动区域；找「关注」页签时在这里滚动"),
         ],
         "templates": [
-            ("market_ui", "摆摊界面标识(可选)", "摆摊/关注列表界面上独有的标题或图标（仅该界面才有、要独特）；标了启动进场会先检测："
-             "已在摆摊界面就跳过进商城、直接开始刷新抢货，没在则照常自动进商城。不标=每次都走自动进商城（兼容旧版）", True),
+            # 摆摊界面标识(market_ui) / 「坊」标识(refresh_1) / 「摊」标识(refresh_2) 已迁
+            # 「任务配置」页「公共区域（全局共享）」标定（tasks.shared.templates），抢关注与抢非珍品共用同一套。
             ("market_tab", "摆摊页签", "点开商城后顶部的页签（如「摆摊」）；自动进商城的最后一步点它。"
              "不标=跳过这步（需手动已在摆摊页）"),
             ("focus_tab", "「关注」页签", "摆摊页签条里的「关注」；启动时在标签页区域滚动找到并点它"),
             ("buy_want", "「我要购买」按钮", "进入「关注」页后的「我要购买」按钮"),
-            ("refresh_1", "「坊」标识", "刷新：依次点它 + 「摊」标识，不点条目进货架；没识别到「坊」时改点「摊」"),
-            ("refresh_2", "「摊」标识", "刷新：先点「坊」标识之后点它；没识别到「摊」时改点「坊」"),
             # 「购买」按钮(buy_button) 已迁「任务配置」页「全局共享标定」卡（tasks.shared.buy_button），
             # 抢关注下单与红/蓝不足补充守卫共用同一张；这里不再单列，旧标定由 _migrate_shared_buy_button
             # 自动搬到公共标定、无需重标。confirm_button（二次确认）仍是抢关注私有。
@@ -86,9 +84,11 @@ class SniperTask(Task):
         problems = []
         # listing 留空=整窗检测，不再强制标定
         if not tc.get("templates", {}).get("refresh_1"):
-            problems.append("『「坊」标识』未标定 —— 刷新要靠它与「摊」标识")
+            problems.append("『「坊」标识』未标定 —— 请到「任务配置」页「公共区域（全局共享）」标定"
+                            "（抢关注/抢非珍品共用；刷新要靠它与「摊」标识）")
         if not tc.get("templates", {}).get("refresh_2"):
-            problems.append("『「摊」标识』未标定 —— 刷新要靠它与「坊」标识")
+            problems.append("『「摊」标识』未标定 —— 请到「任务配置」页「公共区域（全局共享）」标定"
+                            "（抢关注/抢非珍品共用；刷新要靠它与「坊」标识）")
         watchlist = tc.get("watchlist", [])
         enabled_items = self._enabled_watch_items(tc)
         if not watchlist:
@@ -250,23 +250,12 @@ class SniperTask(Task):
 
     # ---- 内部小工具（_is_admin/_jitter/_frame_diff/_click_region/_save_capture/_interruptible_sleep 已上移 Task 基类）----
     def _already_on_market(self, ctx):
-        """启动进场前判断「是否已在摆摊/关注界面」（可选 market_ui 标识）。
+        """启动进场前判断「是否已在摆摊/关注界面」（公共标定「摆摊界面标识」market_ui）。
 
-        标了 market_ui 就在整窗匹配该标识：命中=True（已在摆摊界面，跳过进场直接刷新）。
-        未标定/模板缺失/窗口失效/未命中均返回 False——交回原自动进商城流程，保证不标时零回归。
-        用整窗而非 listing 区：标识可能是面板标题等不在检测区内的元素（同 _click_market_tab 取整窗）。"""
-        tc = ctx.task_cfg(self.name)
-        tpl_path = (tc.get("templates") or {}).get("market_ui")
-        rect = ctx.window.rect()
-        if not tpl_path or rect is None:
-            return False
-        img = vision.load_template(tpl_path)
-        if img is None:
-            return False
-        scene = ctx.window.grab_screen(rect)
-        if scene is None:
-            return False
-        return vision.match(scene, img, match_threshold(ctx.cfg)) is not None
+        命中=True（已在摆摊界面，跳过进场直接刷新）；未标定/模板缺失/窗口失效/未命中均返回 False——
+        交回原自动进商城流程，保证不标时零回归。整窗匹配，标识可能是面板标题等不在检测区内的元素。
+        与抢非珍品下单前确认共用 Task._on_market_ui（同一张公共标定模板）。"""
+        return self._on_market_ui(ctx)
 
     def _open_market(self, ctx, regions):
         """自动进商城：先回主界面（ESC 关面板），再点「商城图标」进入商城——省去运行前手动开商城的一步。
@@ -454,7 +443,7 @@ class SniperTask(Task):
         return False
 
     def _enter_shelf(self, ctx):
-        """刷新动作：依次点 标定的「坊」标识 →「摊」标识（模板识别点击，不再点条目进货架）；
+        """刷新动作：依次点 公共标定的「坊」标识 →「摊」标识（模板识别点击，不再点条目进货架）；
         任一步没识别到就改识别并点击另一个标识兜底（找坊→改找摊；找摊→改找坊）。
         等加载交给 _wait_shelf_loaded 自适应处理，这里只负责点击。
         缺标定/两者都识别不到/被停止则返回 False（主循环会跳过本轮识别）。"""

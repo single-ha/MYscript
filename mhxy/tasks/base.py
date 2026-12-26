@@ -25,7 +25,7 @@ from ..core import recorder
 from ..core import scan
 from ..core import ocr as ocr_mod
 from ..core.config import (CAPTURES_DIR, ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB_TPL_KEY,
-                          GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY,
+                          GG_NEXT_TPL_KEY, BUY_BUTTON_TPL_KEY, MARKET_UI_TPL_KEY,
                           HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY,
                           HP_POTION_TPL_KEY,
                           HPMP_POTION_TPL_KEYS, JOIN_BUTTON_TPL_KEY, match_threshold)
@@ -1163,6 +1163,27 @@ class Task:
         tpl = vision.load_template(tpl_path) if tpl_path else None
         cache[key] = tpl
         return tpl
+
+    def _on_market_ui(self, ctx, threshold=None):
+        """判断当前窗口是否在摆摊界面：整窗匹配公共标定「摆摊界面标识」
+        （tasks.shared.templates.market_ui）。命中→True；未标定/模板缺失/窗口失效/
+        抓图失败/未命中→False。抢关注进场判断与抢非珍品下单前确认共用（整窗匹配，
+        标识可能是面板标题等不在某检测区内的元素）。"""
+        tpl = self._shared_template(ctx, MARKET_UI_TPL_KEY)
+        if tpl is None:
+            return False
+        window = getattr(ctx, "window", None)
+        if window is None:
+            return False
+        rect = window.rect()
+        if rect is None:
+            return False
+        scene = window.grab_screen(rect)
+        if scene is None:
+            return False
+        if threshold is None:
+            threshold = match_threshold(getattr(ctx, "cfg", None))
+        return vision.match(scene, tpl, threshold) is not None
 
     def _find_done_on_row(self, ctx, list_region, entry_screen_xy, threshold, loop, entry_tpl=None):
         """识别共享模板「完成标识」（join_done）：只在条目所属列/本行容差内、且限于

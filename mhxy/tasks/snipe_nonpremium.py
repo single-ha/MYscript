@@ -12,15 +12,16 @@
 所以和 sniper 一样 ENSURE_MAIN_ON_START=False（绝不 ESC 关掉你开好的面板）、
 POPUP_GUARD_OFF=True（商城面板右上角自带「×」，会被弹窗守卫误关）。
 
-刷新方式与抢关注完全相同：依次点「坊」标识 →「摊」标识（refresh_1 / refresh_2），
-任一没识别到就改点另一个标识兜底。
+刷新方式与抢关注完全相同：依次点「坊」标识 →「摊」标识（refresh_1 / refresh_2，均为公共标定），
+任一没识别到就改点另一个标识兜底。下单前（含演练模式）用公共标定「摆摊界面标识」(market_ui)
+确认当前仍在摆摊界面，不在则说明识别到的不是目标道具、不进入下单/演练命中输出。
 """
 
 import time
 
 from ..core import vision
 from ..core import ocr as ocr_mod
-from ..core.config import BUY_BUTTON_TPL_KEY, CAPTURES_DIR, match_threshold
+from ..core.config import (BUY_BUTTON_TPL_KEY, CAPTURES_DIR, MARKET_UI_TPL_KEY, match_threshold)
 from .base import Task, register
 
 
@@ -43,10 +44,9 @@ class SnipeNonpremiumTask(Task):
              "可选：识别到低价后点击的商品行所在区域。留空=整窗，按价格行中心横向位置点该行", True),
         ],
         "templates": [
-            # —— 刷新与下单（与抢关注同款，可复用已标定思路，但存本任务命名空间）——
+            # 「坊」标识(refresh_1) / 「摊」标识(refresh_2) / 摆摊界面标识(market_ui) 已迁
+            # 「任务配置」页「公共区域（全局共享）」标定（tasks.shared.templates），与抢关注共用同一套。
             # 读价已改 OCR（core.ocr），不再需要逐个框选数字 0~9 模板。
-            ("refresh_1", "「坊」标识", "刷新：依次点它 + 「摊」标识（与抢关注同一套刷新动作）；没识别到「坊」时改点「摊」"),
-            ("refresh_2", "「摊」标识", "刷新：先点「坊」标识之后点它；没识别到「摊」时改点「坊」"),
             ("confirm_button", "确认购买按钮(可选)", "二次确认弹窗的按钮；没标则只点「购买」并告警", True),
         ],
         "watchlist": False,
@@ -85,9 +85,14 @@ class SnipeNonpremiumTask(Task):
         if not ocr_mod.is_available():
             problems.append("OCR 依赖未安装 —— 请在项目目录执行 pip install -r requirements.txt（rapidocr）")
         if not tpls.get("refresh_1"):
-            problems.append("「坊」标识未标定 —— 刷新要靠它与「摊」标识")
+            problems.append("「坊」标识未标定 —— 请到「任务配置」页「公共区域（全局共享）」标定"
+                            "（抢关注/抢非珍品共用；刷新要靠它与「摊」标识）")
         if not tpls.get("refresh_2"):
-            problems.append("「摊」标识未标定 —— 刷新要靠它与「坊」标识")
+            problems.append("「摊」标识未标定 —— 请到「任务配置」页「公共区域（全局共享）」标定"
+                            "（抢关注/抢非珍品共用；刷新要靠它与「坊」标识）")
+        if not tpls.get(MARKET_UI_TPL_KEY):
+            problems.append("「摆摊界面标识」未标定 —— 请到「任务配置」页「公共区域（全局共享）」标定"
+                            "（下单前要确认仍在摆摊界面，抢关注/抢非珍品共用）")
         loop = tc.get("loop", {})
         if int(loop.get("target_count", 0)) <= 0:
             problems.append("购买个数未设置 —— 请在页面填「要买几个」")
@@ -215,7 +220,15 @@ class SnipeNonpremiumTask(Task):
                 if price >= max_price:
                     self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
                     continue
-                # 5) 命中低价 → 点该商品行 → 购买 → 确认
+                # 5) 下单前（含演练模式）先确认当前仍在摆摊界面（公共标定「摆摊界面标识」market_ui）：
+                #    不在摆摊界面说明屏上读到的并非目标道具，记录并跳过本次（演练同样过滤）。
+                if not self._on_market_ui(wctx):
+                    wctx.log("当前不在摆摊界面（未识别到「摆摊界面标识」），不是目标道具，"
+                             + ("已忽略本次结果。" if dry_run else "取消本次下单。"),
+                             level="warn")
+                    self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
+                    continue
+                # 6) 命中低价 → 点该商品行 → 购买 → 确认
                 click_xy = self._row_click_xy(wctx, price_rect, row_cy, listing)
                 wctx.log(f"★ 发现低价 {price} < {max_price}（OCR 置信度 {mean_s:.3f}）@ {click_xy}，下单…",
                          level="hit")
@@ -285,7 +298,7 @@ class SnipeNonpremiumTask(Task):
         # 默认点价格行最左端（通常紧邻商品名/图标，点该行即可选中）
         return (price_rect[0] + 6, price_rect[1] + int(row_cy))
 
-    # ---- 刷新（坊→摊），逻辑同抢关注，读本任务命名空间的模板 ----
+    # ---- 刷新（坊→摊），逻辑同抢关注，模板由 task_config 注入公共标定（tasks.shared.templates） ----
     def _click_refresh_with_fallback(self, ctx, primary, fallback, pname, fname):
         """刷新步骤识别点击：先找 primary 标识；没识别到就改找 fallback 标识兜底。"""
         if self._click_template(ctx, primary):

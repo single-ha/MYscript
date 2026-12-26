@@ -211,7 +211,8 @@
                 "back_close": null,
                 "hpmp_shop_flag": null,
                 "hp_potion": null,
-                "mp_potion": null
+                "mp_potion": null,
+                "market_ui": "templates/tm_market_ui.png"
             }
         },
         "sniper": {
@@ -243,9 +244,7 @@
                     40
                 ]
             },
-            "templates": {
-                "market_ui": "templates/tm_market_ui.png"
-            },
+            "templates": {},
             "candidates": [
                 {
                     "name": "wujibie_xianglian",
@@ -284,8 +283,6 @@
                 "listing": null
             },
             "templates": {
-                "refresh_1": null,
-                "refresh_2": null,
                 "confirm_button": null
             }
         },

@@ -212,6 +212,15 @@ class SniperPage(ctk.CTkFrame):
         # 逻辑已抽成模块级 load_thumb（多页共享）；保留本方法名兼容现有调用。
         return load_thumb(template_rel, self._thumbs)
 
+    @staticmethod
+    def _strip_shared(tc):
+        """存盘前剥掉 task_config 叠加进来的公共区域/公共模板，避免抄进本任务命名空间。"""
+        for k in cfg_mod.EXCLUSIVE_SHARED_REGIONS:
+            (tc.get("regions") or {}).pop(k, None)
+        for k in cfg_mod.SHARED_TPL_KEYS:
+            (tc.get("templates") or {}).pop(k, None)
+        return tc
+
     def _toggle_item(self, idx, var):
         """切换某件监控清单道具的开关（落盘 enabled；执行任务只监控开关打开的）。"""
         enabled = bool(var.get())
@@ -220,6 +229,7 @@ class SniperPage(ctk.CTkFrame):
         if not (0 <= idx < len(wl)):
             return
         wl[idx]["enabled"] = enabled
+        self._strip_shared(tc)
         cfg_mod.set_task_config(self.app.cfg, self.TASK_NAME, tc)
         cfg_mod.save_config(self.app.cfg)
         name = wl[idx].get("name", "?")
@@ -236,6 +246,7 @@ class SniperPage(ctk.CTkFrame):
         wl = tc.get("watchlist", [])
         if 0 <= idx < len(wl):
             removed = wl.pop(idx)
+            self._strip_shared(tc)
             cfg_mod.set_task_config(self.app.cfg, self.TASK_NAME, tc)
             cfg_mod.save_config(self.app.cfg)
             self._log_line(f"已删除监控：{removed.get('name','?')}", "info")
@@ -372,6 +383,7 @@ class SniperPage(ctk.CTkFrame):
         if not self.var_delay_on.get():
             loopc["delay_hours"] = 0
             loopc["delay_minutes"] = 0
+        self._strip_shared(tc)
         cfg_mod.set_task_config(cfg, self.TASK_NAME, tc)
         cfg_mod.save_config(cfg)
         self.app.cfg = cfg
