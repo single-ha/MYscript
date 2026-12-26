@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """设置页：基础项 + 「速度与节奏（手速）」一组滑块。独立页面类，由 App 统一导入（App.PAGE_CLASSES）。"""
 
+import copy
 import threading
 
 import customtkinter as ctk
@@ -75,6 +76,63 @@ def _keep_local_lib_meta(old_cfg, new_cfg):
         new_tpl = new_team.get("templates")
         if isinstance(new_tpl, dict) and "leader_id" in old_tpl:
             new_tpl["leader_id"] = old_tpl["leader_id"]
+
+
+# 恢复默认设置时「已有标定」的范围：
+#   · 各任务的 regions / templates（含公共标定 tasks.shared、拓印/组队/登录等）
+#   · 各任务的附加标定清单：抢关注候选/监控清单、整理背包道具模板、登录账号库与队列、队长ID 库
+_TASK_CALIB_DICT_KEYS = ("regions", "templates")
+_TASK_CALIB_OTHER_KEYS = ("candidates", "watchlist", "items",
+                          "account_library", "accounts",
+                          "leader_id_history", "leader_id_active")
+
+
+def _preserve_calibration(old_cfg, new_cfg):
+    """把 old_cfg 里的已有标定数据搬到 new_cfg（恢复默认设置但「不清除已有标定」时用）。"""
+    old_tasks = (old_cfg or {}).get("tasks") or {}
+    new_tasks = new_cfg.setdefault("tasks", {})
+    if not isinstance(old_tasks, dict) or not isinstance(new_tasks, dict):
+        return
+    for tname, old_tc in old_tasks.items():
+        if not isinstance(old_tc, dict):
+            continue
+        new_tc = new_tasks.get(tname)
+        # 只保留当前默认配置里仍存在的任务，已移除的旧任务命名空间随恢复默认一并丢弃。
+        if not isinstance(new_tc, dict):
+            continue
+        for key in _TASK_CALIB_DICT_KEYS:
+            old_val = old_tc.get(key)
+            if not isinstance(old_val, dict):
+                continue
+            base = new_tc.get(key)
+            if isinstance(base, dict):
+                merged = copy.deepcopy(base)
+                merged.update(copy.deepcopy(old_val))
+                new_tc[key] = merged
+            else:
+                new_tc[key] = copy.deepcopy(old_val)
+        for key in _TASK_CALIB_OTHER_KEYS:
+            if key in old_tc:
+                new_tc[key] = copy.deepcopy(old_tc[key])
+
+
+def _clear_template_images():
+    """清除已有标定：删除 templates/ 下所有模板图，返回删除的文件数。"""
+    tpl_dir = cfg_mod.DATA_ROOT / "templates"
+    removed = 0
+    if not tpl_dir.is_dir():
+        return removed
+    try:
+        files = [p for p in tpl_dir.rglob("*") if p.is_file()]
+    except OSError:
+        return removed
+    for p in files:
+        try:
+            p.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 class SettingsPage(ctk.CTkFrame):
@@ -154,11 +212,7 @@ class SettingsPage(ctk.CTkFrame):
             pass
         # 初始选中第一个 tab（CTkTabview 初建无高亮，须手动补一次字色）
         self._paint_tab_selection()
-
-        ctk.CTkButton(self, text="保存设置", font=self.fonts["btn"], height=42, width=160,
-                      corner_radius=T.RADIUS_SM, fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER,
-                      text_color=T.ON_ACCENT, command=self._save).grid(
-                          row=2, column=0, padx=4, pady=(2, 16), sticky="w")
+        # 所有设置项改动即自动保存（不再有单独的手动保存按钮）
 
     # ---- 基础卡片 ----
     def _build_basic_card(self, parent):
@@ -186,21 +240,24 @@ class SettingsPage(ctk.CTkFrame):
 
         ctk.CTkLabel(card, text="基础", font=self.fonts["h2"], text_color=T.TEXT).grid(
             row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 4))
-        self._row(card, 1, "游戏窗口标题关键字",
-                  ctk.CTkEntry(card, textvariable=self.var_title, font=self.fonts["body"],
-                               fg_color=T.SURFACE_2, border_color=T.BORDER, width=240))
-        self._row(card, 2, "鼠标输入后端",
-                  ctk.CTkOptionMenu(card, variable=self.var_backend,
-                                    values=["sendinput", "pyautogui", "pydirectinput"],
-                                    font=self.fonts["body"], fg_color=T.SURFACE_2,
-                                    button_color=T.BORDER, button_hover_color=T.ACCENT, text_color=T.TEXT, dropdown_text_color=T.TEXT, width=240))
+        self.ent_title = ctk.CTkEntry(card, textvariable=self.var_title, font=self.fonts["body"],
+                                      fg_color=T.SURFACE_2, border_color=T.BORDER, width=240)
+        self._bind_entry_commit(self.ent_title, self._on_title_commit)
+        self._row(card, 1, "游戏窗口标题关键字", self.ent_title)
+        self.opt_backend = ctk.CTkOptionMenu(card, variable=self.var_backend,
+                                             values=["sendinput", "pyautogui", "pydirectinput"],
+                                             font=self.fonts["body"], fg_color=T.SURFACE_2,
+                                             button_color=T.BORDER, button_hover_color=T.ACCENT,
+                                             text_color=T.TEXT, dropdown_text_color=T.TEXT,
+                                             width=240, command=self._on_backend_change)
+        self._row(card, 2, "鼠标输入后端", self.opt_backend)
         self._row(card, 3, "急停 快捷键（停止一切）", self._build_hotkey(card), sticky="ew")
         self._row(card, 4, "失控急停（甩鼠标到屏幕角）", self._build_failsafe(card), sticky="ew")
         self.var_debug_sw = ctk.CTkSwitch(card, text="", variable=self.var_debug,
                                           font=self.fonts["body"], text_color=T.TEXT,
                                           progress_color=T.ACCENT, fg_color=T.BTN,
                                           button_color=T.ON_ACCENT,
-                                          command=self._sync_debug_text)
+                                          command=self._on_debug_toggle)
         self._row(card, 5, "调试日志", self.var_debug_sw)
         self._sync_debug_text()
         # 录屏开关：开启后每个任务自动录整个屏幕；每次「运行」归一个 run_时间戳 文件夹，仅留最近 3 次运行
@@ -209,10 +266,13 @@ class SettingsPage(ctk.CTkFrame):
                                            font=self.fonts["body"], text_color=T.TEXT,
                                            progress_color=T.ACCENT, fg_color=T.BTN,
                                            button_color=T.ON_ACCENT,
-                                           command=self._sync_record_text)
+                                           command=self._on_record_toggle)
         self.var_record_sw.pack(side="left")
-        ctk.CTkEntry(rec_box, textvariable=self.var_record_fps, font=self.fonts["body"],
-                     fg_color=T.SURFACE_2, border_color=T.BORDER, width=64).pack(side="left", padx=(12, 6))
+        self.ent_record_fps = ctk.CTkEntry(rec_box, textvariable=self.var_record_fps,
+                                           font=self.fonts["body"],
+                                           fg_color=T.SURFACE_2, border_color=T.BORDER, width=64)
+        self.ent_record_fps.pack(side="left", padx=(12, 6))
+        self._bind_entry_commit(self.ent_record_fps, self._on_record_fps_commit)
         ctk.CTkLabel(rec_box, text="fps（屏幕录像 5 已够，越大越占空间）", font=self.fonts["small"],
                      text_color=T.TEXT_DIM).pack(side="left")
         self._row(card, 6, "任务录屏", rec_box)
@@ -221,20 +281,26 @@ class SettingsPage(ctk.CTkFrame):
                                             font=self.fonts["body"], text_color=T.TEXT,
                                             progress_color=T.ACCENT, fg_color=T.BTN,
                                             button_color=T.ON_ACCENT,
-                                            command=self._sync_logfile_text)
+                                            command=self._on_logfile_toggle)
         self._row(card, 7, "日志写入文件", self.var_logfile_sw)
         self._sync_logfile_text()
         keep_box = ctk.CTkFrame(card, fg_color="transparent")
-        ctk.CTkEntry(keep_box, textvariable=self.var_keepdays, font=self.fonts["body"],
-                     fg_color=T.SURFACE_2, border_color=T.BORDER, width=72).pack(side="left")
+        self.ent_keepdays = ctk.CTkEntry(keep_box, textvariable=self.var_keepdays,
+                                         font=self.fonts["body"],
+                                         fg_color=T.SURFACE_2, border_color=T.BORDER, width=72)
+        self.ent_keepdays.pack(side="left")
+        self._bind_entry_commit(self.ent_keepdays, self._on_keepdays_commit)
         ctk.CTkLabel(keep_box, text="天（0=不自动清理；日志/截图/录屏统一按天删）", font=self.fonts["small"],
                      text_color=T.TEXT_DIM).pack(side="left", padx=(6, 0))
         self._row(card, 8, "数据保留天数", keep_box)
 
         # 全局识别阈值：所有图片模板匹配统一读这一个参数（默认 0.9）。
         thr_box = ctk.CTkFrame(card, fg_color="transparent")
-        ctk.CTkEntry(thr_box, textvariable=self.var_match_threshold, font=self.fonts["body"],
-                     fg_color=T.SURFACE_2, border_color=T.BORDER, width=72).pack(side="left")
+        self.ent_match_threshold = ctk.CTkEntry(thr_box, textvariable=self.var_match_threshold,
+                                                font=self.fonts["body"],
+                                                fg_color=T.SURFACE_2, border_color=T.BORDER, width=72)
+        self.ent_match_threshold.pack(side="left")
+        self._bind_entry_commit(self.ent_match_threshold, self._on_match_threshold_commit)
         ctk.CTkLabel(thr_box, text="（0.5~0.99，所有图片识别共用，默认 0.9；越高越严越不漏认、越低越宽松易误认）",
                      font=self.fonts["small"], text_color=T.TEXT_DIM).pack(side="left", padx=(6, 0))
         self._row(card, 9, "识别阈值（全局）", thr_box)
@@ -259,6 +325,22 @@ class SettingsPage(ctk.CTkFrame):
         hint.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         bind_wraplength(hint)
 
+        # 恢复默认设置（放在基础卡片最下方）：点击弹三选一询问是否同时清除已有标定。
+        reset_box = ctk.CTkFrame(card, fg_color="transparent")
+        reset_box.grid(row=11, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
+        reset_box.grid_columnconfigure(1, weight=1)
+        self.btn_reset_defaults = ctk.CTkButton(
+            reset_box, text="恢复默认设置", font=self.fonts["body"], height=32, width=120,
+            corner_radius=T.RADIUS_SM, fg_color=T.BTN, hover_color=T.BTN_HOVER,
+            text_color=T.TEXT, border_width=1, border_color=T.BORDER,
+            command=self._confirm_reset_defaults)
+        self.btn_reset_defaults.grid(row=0, column=0, sticky="w")
+        reset_hint = ctk.CTkLabel(
+            reset_box, text="把所有设置恢复为默认值；会询问是否同时清除已有标定。",
+            font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left", anchor="w")
+        reset_hint.grid(row=0, column=1, sticky="ew", padx=(12, 0))
+        bind_wraplength(reset_hint)
+
     def _sync_debug_text(self):
         """把调试开关右侧文字同步成当前状态（开/关），toggle 时即时更新。"""
         state = "已开启" if bool(self.var_debug.get()) else "已关闭"
@@ -282,13 +364,15 @@ class SettingsPage(ctk.CTkFrame):
         for txt, var in (("Ctrl", self.var_hk_ctrl), ("Alt", self.var_hk_alt), ("Shift", self.var_hk_shift)):
             ctk.CTkCheckBox(row, text=txt, variable=var, font=self.fonts["body"],
                             text_color=T.TEXT, fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER,
-                            checkbox_width=20, checkbox_height=20).pack(side="left", padx=(0, 14))
+                            checkbox_width=20, checkbox_height=20,
+                            command=self._on_hotkey_change).pack(side="left", padx=(0, 14))
         ctk.CTkOptionMenu(row, variable=self.var_hk_key, values=HOTKEY_NAMES,
                           font=self.fonts["body"], fg_color=T.SURFACE_2,
                           button_color=T.BORDER, button_hover_color=T.ACCENT, text_color=T.TEXT,
-                          dropdown_text_color=T.TEXT, width=120).pack(side="left")
+                          dropdown_text_color=T.TEXT, width=120,
+                          command=self._on_hotkey_change).pack(side="left")
         hint = ctk.CTkLabel(box, text="全局急停：游戏在前台也能按，按一下立刻停止所有正在跑的任务（鼠标被脚本"
-                                      "拉着失控时随时叫停）。默认 Ctrl+Alt+F12；建议带修饰键，避免和游戏内按键误撞。改完记得保存。",
+                                      "拉着失控时随时叫停）。默认 Ctrl+Alt+F12；建议带修饰键，避免和游戏内按键误撞。改动即自动保存。",
                             font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left")
         hint.pack(fill="x", pady=(4, 0))
         bind_wraplength(hint)
@@ -299,9 +383,10 @@ class SettingsPage(ctk.CTkFrame):
         ctk.CTkOptionMenu(box, variable=self.var_failsafe, values=FAILSAFE_LABELS,
                           font=self.fonts["body"], fg_color=T.SURFACE_2,
                           button_color=T.BORDER, button_hover_color=T.ACCENT, text_color=T.TEXT,
-                          dropdown_text_color=T.TEXT, width=160).pack(anchor="w")
+                          dropdown_text_color=T.TEXT, width=160,
+                          command=self._on_failsafe_change).pack(anchor="w")
         hint = ctk.CTkLabel(box, text="任务运行时，把鼠标猛甩到所选屏幕角（撞到角落）立刻急停。独立于鼠标后端、"
-                                      "始终生效。选「关闭」则只靠停止按钮 / 急停热键。改完记得保存。",
+                                      "始终生效。选「关闭」则只靠停止按钮 / 急停热键。改动即自动保存。",
                             font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left")
         hint.pack(fill="x", pady=(4, 0))
         bind_wraplength(hint)
@@ -454,6 +539,130 @@ class SettingsPage(ctk.CTkFrame):
     def _on_slider(self, key, val):
         lbl, fmt = self._value_labels[key]
         lbl.configure(text=fmt.format(float(val)))
+        self._save_speed_field(key, val)
+
+    # ---- 改动即自动保存（每次重新读盘再改，避免覆盖标定向导刚写入的标定）----
+    def _bind_entry_commit(self, entry, callback):
+        """输入框失焦/回车时提交保存（与其他配置页 param_entry 同一套交互）。"""
+        entry.bind("<FocusOut>", callback)
+        entry.bind("<Return>", callback)
+
+    def _persist_basic(self, **updates):
+        """把基础设置项改动写入 config.json（只改传入的键；返回是否有改动）。"""
+        cfg = cfg_mod.load_config()
+        changed = {}
+        for key, value in updates.items():
+            if cfg.get(key) != value:
+                cfg[key] = value
+                changed[key] = value
+        if not changed:
+            self.app.cfg = cfg
+            return False
+        cfg_mod.save_config(cfg)
+        self.app.cfg = cfg
+        if "data_keep_days" in changed and cfg.get("data_keep_days", 0) > 0:
+            self._start_retention_prune(cfg["data_keep_days"])
+        return True
+
+    def _start_retention_prune(self, keep_days):
+        """保留天数改动后立刻按新规则全量清理一次（后台线程不卡界面）。"""
+        from ...core import retention
+
+        def _prune():
+            try:
+                retention.prune_all(keep_days)
+            except Exception:
+                pass
+        threading.Thread(target=_prune, daemon=True).start()
+
+    def _on_title_commit(self, _e=None):
+        val = self.var_title.get().strip() or "梦幻西游"
+        if self.var_title.get() != val:
+            self.var_title.set(val)
+        self._persist_basic(window_title=val)
+
+    def _on_backend_change(self, _value=None):
+        self._persist_basic(input_backend=self.var_backend.get())
+
+    def _on_hotkey_change(self, _value=None):
+        self._persist_basic(hotkey_stop=_compose_stop_hotkey(
+            self.var_hk_ctrl.get(), self.var_hk_alt.get(),
+            self.var_hk_shift.get(), self.var_hk_key.get()))
+
+    def _on_failsafe_change(self, _value=None):
+        self._persist_basic(failsafe_corner=FAILSAFE_VALUE_OF.get(
+            self.var_failsafe.get(), DEFAULT_FAILSAFE))
+
+    def _on_debug_toggle(self):
+        self._sync_debug_text()
+        self._persist_basic(debug_log=bool(self.var_debug.get()))
+
+    def _on_record_toggle(self):
+        self._sync_record_text()
+        self._persist_basic(record_screen=bool(self.var_record.get()))
+
+    def _on_logfile_toggle(self):
+        self._sync_logfile_text()
+        self._persist_basic(log_to_file=bool(self.var_logfile.get()))
+
+    def _on_record_fps_commit(self, _e=None):
+        try:
+            val = max(1, min(30, int(str(self.var_record_fps.get()).strip() or "5")))
+        except (TypeError, ValueError):
+            val = 5
+        self.var_record_fps.set(str(val))
+        self._persist_basic(record_fps=val)
+
+    def _on_keepdays_commit(self, _e=None):
+        try:
+            val = int(str(self.var_keepdays.get()).strip() or "0")
+        except (TypeError, ValueError):
+            val = 3
+        val = max(0, val)
+        self.var_keepdays.set(str(val))
+        self._persist_basic(data_keep_days=val)
+
+    def _on_match_threshold_commit(self, _e=None):
+        try:
+            val = float(str(self.var_match_threshold.get()).strip()
+                        or cfg_mod.DEFAULT_MATCH_THRESHOLD)
+        except (TypeError, ValueError):
+            val = cfg_mod.DEFAULT_MATCH_THRESHOLD
+        val = min(0.99, max(0.5, val))
+        self.var_match_threshold.set(str(val))
+        self._persist_basic(match_threshold=val)
+
+    def _save_speed_field(self, key, val):
+        """速度/节奏滑块改动即写回对应来源（humanize 或 tasks.sniper.loop）。"""
+        loc = None
+        for field in self.SPEED_FIELDS:
+            if field[1] == key:
+                loc = field[0]
+                break
+        if loc is None:
+            return False
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return False
+        if key in ("px_per_step", "click_radius"):
+            num = int(round(num))
+        else:
+            num = round(num, 3)
+        cfg = cfg_mod.load_config()
+        if loc == "humanize":
+            block = cfg.setdefault("humanize", {})
+        else:
+            # 只改原始 tasks.sniper.loop，避免 task_config 把公共标定叠加抄进 sniper 命名空间。
+            block = (cfg.setdefault("tasks", {}).setdefault(_SNIPER_TASK, {})
+                     .setdefault("loop", {}))
+        if block.get(key) == num:
+            self.app.cfg = cfg
+            return False
+        block[key] = num
+        cfg_mod.save_config(cfg)
+        self.app.cfg = cfg
+        return True
 
     def _paint_tab_selection(self, _=None):
         """选中页签白字（T.ON_ACCENT），未选中回到 TEXT_DIM。
@@ -635,61 +844,94 @@ class SettingsPage(ctk.CTkFrame):
             with zf.open(info) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
 
-    def _save(self):
-        # 重新读盘再改，避免覆盖掉标定向导刚写入的 regions/watchlist。
-        cfg = cfg_mod.load_config()
-        cfg["window_title"] = self.var_title.get().strip() or "梦幻西游"
-        cfg["input_backend"] = self.var_backend.get()
-        cfg["hotkey_stop"] = _compose_stop_hotkey(
-            self.var_hk_ctrl.get(), self.var_hk_alt.get(),
-            self.var_hk_shift.get(), self.var_hk_key.get())
-        cfg["failsafe_corner"] = FAILSAFE_VALUE_OF.get(self.var_failsafe.get(), DEFAULT_FAILSAFE)
-        cfg["debug_log"] = bool(self.var_debug.get())
-        cfg["record_screen"] = bool(self.var_record.get())
-        try:
-            cfg["record_fps"] = max(1, min(30, int(str(self.var_record_fps.get()).strip() or "5")))
-        except (TypeError, ValueError):
-            cfg["record_fps"] = 5
-        cfg["log_to_file"] = bool(self.var_logfile.get())
-        try:
-            keep_days = int(str(self.var_keepdays.get()).strip() or "0")
-        except (TypeError, ValueError):
-            keep_days = 3
-        cfg["data_keep_days"] = max(0, keep_days)
-        try:
-            _mt = float(str(self.var_match_threshold.get()).strip() or cfg_mod.DEFAULT_MATCH_THRESHOLD)
-        except (TypeError, ValueError):
-            _mt = cfg_mod.DEFAULT_MATCH_THRESHOLD
-        cfg["match_threshold"] = min(0.99, max(0.5, _mt))
+    # ---- 恢复默认设置（三选一弹窗：是=恢复默认+清标定 / 否=只恢复默认 / 取消=关闭）----
+    def _confirm_reset_defaults(self):
+        from tkinter import messagebox
+        choice = messagebox.askyesnocancel(
+            "恢复默认设置",
+            "是否同时清除已有标定？\n\n"
+            "是：恢复默认设置，并清除已有标定（各任务标定数据与 templates/ 下的模板图都会删除，不可恢复）\n"
+            "否：只恢复默认设置，保留已有标定\n"
+            "取消：关闭弹窗，不做任何修改")
+        if choice is None:
+            return
+        self._reset_defaults(clear_calibration=bool(choice))
 
-        # 保留天数改小后立刻按新规则全量清理一次（日志/截图/调试图/录屏，best-effort，后台线程不卡界面）。
-        if cfg["data_keep_days"] > 0:
-            from ...core import retention
-
-            def _prune():
+    def _reset_defaults(self, clear_calibration=False):
+        """恢复默认设置。clear_calibration=True 时同时清空标定配置并删除模板图；
+        False 时保留旧配置里的全部标定数据与模板图（只把其它设置还原为默认）。"""
+        old_cfg = cfg_mod.load_config()
+        new_cfg = copy.deepcopy(cfg_mod.DEFAULT_CONFIG)
+        if not clear_calibration:
+            _preserve_calibration(old_cfg, new_cfg)
+        cfg_mod.save_config(new_cfg)
+        self.app.cfg = new_cfg
+        removed = 0
+        if clear_calibration:
+            removed = _clear_template_images()
+        try:
+            from ...core import vision
+            vision.clear_template_cache()
+        except Exception:
+            pass
+        # 外观 / 窗口进程过滤等运行时状态随新配置同步
+        try:
+            mode = new_cfg.get("appearance", "dark")
+            ctk.set_appearance_mode(mode if mode in ("dark", "light") else "dark")
+            fn = getattr(self.app, "_render_appearance_btn", None)
+            if callable(fn):
+                fn()
+        except Exception:
+            pass
+        try:
+            from ...core import window as win_mod
+            win_mod.set_game_process(new_cfg.get("window_process", "MyGame_x64r.exe"))
+        except Exception:
+            pass
+        # 刷新所有已建页面 + 弹窗库
+        self._refresh_all_pages()
+        try:
+            self.refresh()
+        except Exception:
+            pass
+        for attr in ("_account_gallery", "_leader_gallery"):
+            g = getattr(self.app, attr, None)
+            if g is not None:
                 try:
-                    retention.prune_all(cfg["data_keep_days"])
+                    g._render()
                 except Exception:
                     pass
-            threading.Thread(target=_prune, daemon=True).start()
-
-        hz = cfg.setdefault("humanize", {})
-        tc = cfg_mod.task_config(cfg, _SNIPER_TASK)
-        loop = tc.setdefault("loop", {})
-
-        # 速度/节奏滑块：按来源写回 humanize 或 loop；px_per_step 存整数
-        for loc, key, *_ in self.SPEED_FIELDS:
-            val = float(self.speed_vars[key].get())
-            if key in ("px_per_step", "click_radius"):
-                val = int(round(val))
+        toast = getattr(self.app, "toast", None)
+        if callable(toast):
+            if clear_calibration:
+                toast(f"已恢复默认设置，并清除已有标定（删除模板图 {removed} 张）", T.SUCCESS)
             else:
-                val = round(val, 3)
-            (hz if loc == "humanize" else loop)[key] = val
+                toast("已恢复默认设置（保留已有标定）", T.SUCCESS)
 
-        cfg_mod.set_task_config(cfg, _SNIPER_TASK, tc)
-        cfg_mod.save_config(cfg)
-        self.app.cfg = cfg
-        self.app.toast("设置已保存")
+    def _refresh_all_pages(self):
+        app = self.app
+        pages = []
+        fn_iter = getattr(app, "_iter_pages", None)
+        if callable(fn_iter):
+            try:
+                pages = list(fn_iter())
+            except Exception:
+                pages = []
+        if not pages:
+            pages = list((getattr(app, "pages", {}) or {}).values())
+        for p in pages:
+            fn = getattr(p, "refresh", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        fn = getattr(app, "refresh_leader_thumb", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
 
     def refresh(self):
         self.var_title.set(self.app.cfg.get("window_title", "梦幻西游"))

@@ -145,6 +145,8 @@ class SnipeNonpremiumTask(Task):
         rounds = 0
         self._last_empty_log = 0.0
         self._last_prepare_log = 0.0
+        # 每个窗口记录上次识别到的最低价（默认 0）；最低价不变时不重复打印识别日志。
+        last_min_price = {}
         while not ctx.should_stop() and bought < target_count:
             contexts = self._ensure_contexts(ctx, contexts, multi)
             if not contexts:
@@ -204,9 +206,12 @@ class SnipeNonpremiumTask(Task):
                 # 4) 选「价格最低且低于限价」的那一行（同物品多在售，捡最便宜的）
                 cand = min(prices, key=lambda p: p[0])
                 price, row_cy, mean_s = cand
-                # 每轮都打印当前识别到的最低价，方便核对识别准不准
-                wctx.log(f"本屏识别到 {len(prices)} 行，最低价 {price}（限价 {max_price}，"
-                         f"已买 {bought}/{target_count}）", level="info")
+                # 只有识别到的最低价与上次记录不同时才打印，避免每轮重复刷屏
+                ctx_key = id(wctx)
+                if price != last_min_price.get(ctx_key, 0):
+                    last_min_price[ctx_key] = price
+                    wctx.log(f"本屏识别到 {len(prices)} 行，最低价 {price}（限价 {max_price}，"
+                             f"已买 {bought}/{target_count}）", level="info")
                 if price >= max_price:
                     self._interruptible_sleep(ctx, self._jitter(refresh_interval, ctx))
                     continue
