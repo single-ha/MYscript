@@ -12,7 +12,8 @@
 所以和 sniper 一样 ENSURE_MAIN_ON_START=False（绝不 ESC 关掉你开好的面板）、
 POPUP_GUARD_OFF=True（商城面板右上角自带「×」，会被弹窗守卫误关）。
 
-刷新方式与抢关注完全相同：依次点「坊」标识 →「摊」标识（refresh_1 / refresh_2）。
+刷新方式与抢关注完全相同：依次点「坊」标识 →「摊」标识（refresh_1 / refresh_2），
+任一没识别到就改点另一个标识兜底。
 """
 
 import time
@@ -44,8 +45,8 @@ class SnipeNonpremiumTask(Task):
         "templates": [
             # —— 刷新与下单（与抢关注同款，可复用已标定思路，但存本任务命名空间）——
             # 读价已改 OCR（core.ocr），不再需要逐个框选数字 0~9 模板。
-            ("refresh_1", "「坊」标识", "刷新：依次点它 + 「摊」标识（与抢关注同一套刷新动作）"),
-            ("refresh_2", "「摊」标识", "刷新：先点「坊」标识之后点它"),
+            ("refresh_1", "「坊」标识", "刷新：依次点它 + 「摊」标识（与抢关注同一套刷新动作）；没识别到「坊」时改点「摊」"),
+            ("refresh_2", "「摊」标识", "刷新：先点「坊」标识之后点它；没识别到「摊」时改点「坊」"),
             ("confirm_button", "确认购买按钮(可选)", "二次确认弹窗的按钮；没标则只点「购买」并告警", True),
         ],
         "watchlist": False,
@@ -280,20 +281,30 @@ class SnipeNonpremiumTask(Task):
         return (price_rect[0] + 6, price_rect[1] + int(row_cy))
 
     # ---- 刷新（坊→摊），逻辑同抢关注，读本任务命名空间的模板 ----
+    def _click_refresh_with_fallback(self, ctx, primary, fallback, pname, fname):
+        """刷新步骤识别点击：先找 primary 标识；没识别到就改找 fallback 标识兜底。"""
+        if self._click_template(ctx, primary):
+            return True
+        if ctx.should_stop():
+            return False
+        if self._click_template(ctx, fallback):
+            ctx.log(f"没识别到「{pname}」标识，改点「{fname}」标识。", level="info")
+            return True
+        ctx.log(f"没识别到「{pname}」和「{fname}」标识，无法刷新。", level="warn")
+        return False
+
     def _enter_shelf(self, ctx):
         tc = ctx.task_cfg(self.name)
         tpls = tc.get("templates") or {}
         if not tpls.get("refresh_1") or not tpls.get("refresh_2"):
             ctx.log("「坊/摊」标识未标定，无法刷新。", level="warn")
             return False
-        if not self._click_template(ctx, "refresh_1"):
-            ctx.log("没识别到「坊」标识，无法刷新。", level="warn")
+        if not self._click_refresh_with_fallback(ctx, "refresh_1", "refresh_2", "坊", "摊"):
             return False
         ctx.mouse.sleep(0.25, 0.5)
         if ctx.should_stop():
             return False
-        if not self._click_template(ctx, "refresh_2"):
-            ctx.log("没识别到「摊」标识，无法刷新。", level="warn")
+        if not self._click_refresh_with_fallback(ctx, "refresh_2", "refresh_1", "摊", "坊"):
             return False
         return not ctx.should_stop()
 

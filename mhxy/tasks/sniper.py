@@ -37,8 +37,8 @@ class SniperTask(Task):
              "不标=跳过这步（需手动已在摆摊页）"),
             ("focus_tab", "「关注」页签", "摆摊页签条里的「关注」；启动时在标签页区域滚动找到并点它"),
             ("buy_want", "「我要购买」按钮", "进入「关注」页后的「我要购买」按钮"),
-            ("refresh_1", "「坊」标识", "刷新：依次点它 + 「摊」标识，不点条目进货架"),
-            ("refresh_2", "「摊」标识", "刷新：先点「坊」标识之后点它"),
+            ("refresh_1", "「坊」标识", "刷新：依次点它 + 「摊」标识，不点条目进货架；没识别到「坊」时改点「摊」"),
+            ("refresh_2", "「摊」标识", "刷新：先点「坊」标识之后点它；没识别到「摊」时改点「坊」"),
             # 「购买」按钮(buy_button) 已迁「任务配置」页「全局共享标定」卡（tasks.shared.buy_button），
             # 抢关注下单与红/蓝不足补充守卫共用同一张；这里不再单列，旧标定由 _migrate_shared_buy_button
             # 自动搬到公共标定、无需重标。confirm_button（二次确认）仍是抢关注私有。
@@ -71,6 +71,16 @@ class SniperTask(Task):
         targets = self._sniper_targets(ctx)
         return bool(targets.get("multi")) or len(targets.get("multi_indices") or []) > 1
 
+    @staticmethod
+    def _watch_item_enabled(it):
+        """监控清单条目的开关状态：旧配置没有 enabled 字段时默认打开（兼容旧行为）。"""
+        return bool((it or {}).get("enabled", True))
+
+    @classmethod
+    def _enabled_watch_items(cls, tc):
+        """只取监控清单里打开开关的道具（执行任务时仅监控这些）。"""
+        return [it for it in ((tc or {}).get("watchlist") or []) if cls._watch_item_enabled(it)]
+
     def preflight(self, ctx):
         tc = ctx.task_cfg(self.name)
         problems = []
@@ -80,11 +90,14 @@ class SniperTask(Task):
         if not tc.get("templates", {}).get("refresh_2"):
             problems.append("『「摊」标识』未标定 —— 刷新要靠它与「坊」标识")
         watchlist = tc.get("watchlist", [])
+        enabled_items = self._enabled_watch_items(tc)
         if not watchlist:
-            problems.append("监控清单为空 —— 请先添加要抢的装备")
-        for it in watchlist:
-            if vision.load_template(it["template"]) is None:
-                problems.append(f"模板图丢失：{it['template']}（{it.get('name','?')}）")
+            problems.append("监控清单为空 —— 请在标定向导框选候选装备并点「加入监控」")
+        elif not enabled_items:
+            problems.append("监控清单里没有打开开关的装备 —— 请在「抢关注」页打开至少一件装备的监控开关")
+        for it in enabled_items:
+            if vision.load_template(it.get("template")) is None:
+                problems.append(f"模板图丢失：{it.get('template')}（{it.get('name','?')}）")
         targets = self._sniper_targets(ctx)
         if not self._has_sniper_selection(targets):
             problems.append("抢关注还没选择窗口 —— 请在「抢关注」页「选择窗口：」处勾选要操作的号"
@@ -99,7 +112,10 @@ class SniperTask(Task):
         regions = tc["regions"]
         dry_run = False
 
-        templates = [(it, vision.load_template(it["template"])) for it in tc["watchlist"]]
+        watchlist = tc.get("watchlist") or []
+        watched = self._enabled_watch_items(tc)   # 只监控打开开关的道具
+        off_count = len(watchlist) - len(watched)
+        templates = [(it, vision.load_template(it.get("template"))) for it in watched]
         templates = [(it, tpl) for it, tpl in templates if tpl is not None]
 
         threshold = loop["match_threshold"]
@@ -124,8 +140,9 @@ class SniperTask(Task):
                     level="error")
             return
 
+        off_txt = f"（另有 {off_count} 件开关关闭不监控）" if off_count > 0 else ""
         ctx.log(f"启动完成：{('多开轮转 ' + str(len(contexts)) + ' 个号') if multi else '单号'}，"
-                f"监控 {len(templates)} 件装备，阈值 {threshold}，检测区："
+                f"监控 {len(templates)} 件装备{off_txt}，阈值 {threshold}，检测区："
                 f"{'整窗' if not listing else '手动框选'}")
         ctx.log("演练模式（只识别不下单）" if dry_run else "★ 实战模式：命中会真正下单 ★",
                 level="warn" if not dry_run else "info")
@@ -423,23 +440,35 @@ class SniperTask(Task):
                 return False
             time.sleep(poll)
 
+    def _click_refresh_with_fallback(self, ctx, primary, fallback, pname, fname):
+        """刷新步骤识别点击：先找 primary 标识；没识别到就改找 fallback 标识兜底。
+        停止返回 False；两者都没识别到打 warn 返回 False。"""
+        if self._click_template(ctx, primary):
+            return True
+        if ctx.should_stop():
+            return False
+        if self._click_template(ctx, fallback):
+            ctx.log(f"没识别到「{pname}」标识，改点「{fname}」标识。", level="info")
+            return True
+        ctx.log(f"没识别到「{pname}」和「{fname}」标识，无法刷新。", level="warn")
+        return False
+
     def _enter_shelf(self, ctx):
-        """刷新动作：依次点 标定的「「坊」标识」→「「摊」标识」（模板识别点击，不再点条目进货架）。
+        """刷新动作：依次点 标定的「坊」标识 →「摊」标识（模板识别点击，不再点条目进货架）；
+        任一步没识别到就改识别并点击另一个标识兜底（找坊→改找摊；找摊→改找坊）。
         等加载交给 _wait_shelf_loaded 自适应处理，这里只负责点击。
-        任一步缺标定/识别不到/被停止则返回 False（主循环会跳过本轮识别）。"""
+        缺标定/两者都识别不到/被停止则返回 False（主循环会跳过本轮识别）。"""
         tc = ctx.task_cfg(self.name)
         tpls = tc.get("templates") or {}
         if not tpls.get("refresh_1") or not tpls.get("refresh_2"):
             ctx.log("「坊/摊」标识未标定，无法刷新。", level="warn")
             return False
-        if not self._click_template(ctx, "refresh_1"):
-            ctx.log("没识别到「坊」标识，无法刷新。", level="warn")
+        if not self._click_refresh_with_fallback(ctx, "refresh_1", "refresh_2", "坊", "摊"):
             return False
         ctx.mouse.sleep(0.25, 0.5)                 # 两步之间留点间隔
         if ctx.should_stop():
             return False
-        if not self._click_template(ctx, "refresh_2"):
-            ctx.log("没识别到「摊」标识，无法刷新。", level="warn")
+        if not self._click_refresh_with_fallback(ctx, "refresh_2", "refresh_1", "摊", "坊"):
             return False
         return not ctx.should_stop()
 

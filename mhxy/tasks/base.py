@@ -220,6 +220,24 @@ class Task:
         self._interruptible_sleep(ctx, self._jitter(0.3, ctx))
         st = ui_state.back_to_main_screen(ctx.cfg, ctx.window)
         if st is True:
+            # 副本内也有商城图标：单凭 shop_icon 会把副本内误判成主界面（见 2026-12-26 60普通1 号3 日志）。
+            # 认出副本内标识时不再报「已确认在主界面」，改为告警 + 留证截图，按任务原流程继续。
+            in_dungeon = None
+            try:
+                in_dungeon = ui_state.is_in_dungeon(ctx.cfg, ctx.window)
+            except Exception:
+                in_dungeon = None
+            if in_dungeon is True:
+                try:
+                    rect = ctx.window.rect()
+                    scene = ctx.window.grab_screen(rect) if rect is not None else None
+                    if scene is not None:
+                        self._save_capture(ctx, scene, "main_screen_in_dungeon")
+                except Exception:
+                    pass
+                ctx.log("识别到副本内标识：当前仍在副本内（副本内也有商城图标，不能据此判主界面），"
+                        "未确认回到主界面，按任务原流程继续。", level="warn")
+                return
             # 调试开关开时留一张「已确认主界面」现场截图，路径追加到本行日志尾
             if self._debug_on(ctx):
                 try:

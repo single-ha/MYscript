@@ -6,7 +6,8 @@
 1. 区域与按钮：框选区域 → 存为相对游戏窗口的 [x,y,w,h]，写入 tc["regions"][key]。
 2. 标志模板：框选并裁图 → 存成 templates/tm_<key>.png（周常等共用同名 key 的任务按任务名加前缀，
    路径由 config.task_template_rel 给出），写入 tc["templates"][key]。
-3. 监控清单（仅抢关注等 watchlist=True 的任务）：框选装备图标+名字加入清单。
+3. 要抢的装备（仅抢关注等 watchlist=True 的任务）：框选装备图标+名字进入候选列表，
+   每件候选可点「加入监控 / 移除监控」切换是否进监控清单（执行时只监控监控清单里打开开关的）。
 
 框选时把本助手窗口透明化，确保截图里只有游戏画面。新增任务无需改本文件，只要在 Task 上写 CALIBRATION。
 """
@@ -270,6 +271,8 @@ class CalibrateDialog(ctk.CTkToplevel):
 
         self.cfg = cfg_mod.load_config()
         self.tc = cfg_mod.task_config(self.cfg, task_name)
+        if self.spec.get("watchlist"):
+            self._migrate_watchlist_to_candidates()
 
         # 标定坐标依赖窗口尺寸：若当前选择的窗口和基准尺寸不一致，打开时提醒先去「调整窗口」还原。
         self._base_warn = self._base_size_mismatch()
@@ -277,7 +280,8 @@ class CalibrateDialog(ctk.CTkToplevel):
         # 缩略图画廊列数：模板/装备越多列越多，行尽量匀（_pick_cols）；窗口随列数适当加宽。
         n_items = len(self.spec.get("templates", []))
         if self.spec.get("watchlist"):
-            n_items = max(n_items, len(self.tc.get("watchlist", [])))
+            n_items = max(n_items, len(self.tc.get("candidates", []) or []),
+                          len(self.tc.get("watchlist", []) or []))
         has_gallery = bool(self.spec.get("templates")) or bool(self.spec.get("watchlist"))
         self.n_cols = max(2, _pick_cols(n_items)) if has_gallery else 2
         win_w = {2: 680, 3: 800, 4: 940}.get(self.n_cols, 680)
@@ -408,7 +412,7 @@ class CalibrateDialog(ctk.CTkToplevel):
                 grid.grid_columnconfigure(c, weight=1, uniform="tpl")
             self.template_grid = grid
 
-        # ③ 监控清单（仅 watchlist=True 的任务）
+        # ③ 要抢的装备候选列表（仅 watchlist=True 的任务）
         if self.spec.get("watchlist"):
             self._build_watchlist_card(body, row); row += 1
 
@@ -467,12 +471,14 @@ class CalibrateDialog(ctk.CTkToplevel):
         head = ctk.CTkFrame(icard, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(head, text="③ 要抢的装备", font=self.fonts["h2"], text_color=T.TEXT).grid(
+        ctk.CTkLabel(head, text="③ 要抢的装备（候选列表）", font=self.fonts["h2"], text_color=T.TEXT).grid(
             row=0, column=0, sticky="w")
         ctk.CTkButton(head, text="＋ 框选添加", font=self.fonts["body"], width=110, height=32,
                       corner_radius=T.RADIUS_SM, fg_color=T.SUCCESS, hover_color=T.SUCCESS_HOVER,
                       text_color=T.BG, command=self._add_item).grid(row=0, column=1, sticky="e")
-        ihint = ctk.CTkLabel(icard, text="提示：连「图标 + 名字」一起框，别框价格（价格会变，框了反而认不出）。",
+        ihint = ctk.CTkLabel(icard, text="提示：连「图标 + 名字」一起框，别框价格（价格会变，框了反而认不出）。"
+                                         "框选的装备进入候选列表；点「加入监控 / 移除监控」切换是否加入监控清单。"
+                                         "执行任务时只监控监控清单里打开开关的道具。",
                      font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left")
         ihint.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 6))
         T.bind_wraplength(ihint, padding=32)
@@ -636,9 +642,34 @@ class CalibrateDialog(ctk.CTkToplevel):
         except Exception:
             pass  # 自检失败不影响标定结果
 
-    # ---- 添加装备（watchlist）----
+    # ---- 候选装备列表 / 监控清单（watchlist）----
+    @staticmethod
+    def _same_item(a, b):
+        """候选装备与监控清单条目是否同一件：优先按模板路径判断，缺路径时退回名字。"""
+        if not a or not b:
+            return False
+        ta, tb = a.get("template"), b.get("template")
+        if ta and tb:
+            return ta == tb
+        return a.get("name") == b.get("name")
+
+    def _migrate_watchlist_to_candidates(self):
+        """旧配置只有监控清单（watchlist）没有候选列表：把监控清单每件补进候选列表，
+        保证打开标定对话框能在候选列表里看到并操作「移除监控」。"""
+        cands = self.tc.setdefault("candidates", [])
+        changed = False
+        for it in (self.tc.get("watchlist") or []):
+            if it.get("name") and not any(self._same_item(it, c) for c in cands):
+                cands.append({"name": it.get("name"), "template": it.get("template")})
+                changed = True
+        if changed:
+            self._save()
+
+    def _is_monitored(self, cand):
+        return any(self._same_item(cand, it) for it in (self.tc.get("watchlist") or []))
+
     def _add_item(self):
-        rel, crop = self._grab_roi("框选要抢的装备（图标+名字）", with_crop=True)
+        rel, crop = self._grab_roi("框选要抢的装备（图标+名字，加入候选列表）", with_crop=True)
         if rel is None:
             return
         if crop is None or crop.size == 0:
@@ -653,11 +684,10 @@ class CalibrateDialog(ctk.CTkToplevel):
             return
         # 同名模板可能已存在于内存缓存（重截覆盖），清掉以免继续用旧图
         vision.clear_template_cache()
-        self.tc.setdefault("watchlist", []).append(
-            {"name": name, "template": rel_path, "max_price": None})
+        self.tc.setdefault("candidates", []).append({"name": name, "template": rel_path})
         self._save()
         self._refresh()
-        self._toast(f"已添加装备：{name}", T.SUCCESS)
+        self._toast(f"已添加候选装备：{name}（点「加入监控」后可被执行任务监控）", T.SUCCESS)
 
     def _ask_name(self):
         dlg = ctk.CTkInputDialog(text="给这件装备起个名字（中英文均可）：", title="命名")
@@ -667,20 +697,61 @@ class CalibrateDialog(ctk.CTkToplevel):
         name = raw.strip().replace("/", "_").replace("\\", "_").replace(" ", "_")
         if not name:
             name = f"item_{int(time.time())}"
-        existing = {it["name"] for it in self.tc.get("watchlist", [])}
+        existing = {it.get("name") for it in (self.tc.get("candidates") or [])}
+        existing |= {it.get("name") for it in (self.tc.get("watchlist") or [])}
         base, n = name, 2
         while name in existing:
             name = f"{base}_{n}"
             n += 1
         return name
 
+    def _add_to_watchlist(self, idx):
+        """候选装备 → 加入监控清单（页面开关默认打开）。"""
+        cands = self.tc.get("candidates", [])
+        if not (0 <= idx < len(cands)):
+            return
+        cand = cands[idx]
+        wl = self.tc.setdefault("watchlist", [])
+        if self._is_monitored(cand):
+            self._toast("该装备已在监控清单中。", T.TEXT_DIM)
+            return
+        wl.append({"name": cand.get("name", "?"),
+                   "template": cand.get("template"),
+                   "max_price": cand.get("max_price"),
+                   "enabled": True})
+        self._save()
+        self._refresh()
+        self._toast(f"已加入监控：{cand.get('name', '?')}", T.SUCCESS)
+
+    def _remove_from_watchlist(self, idx):
+        """候选装备 → 移出监控清单（候选仍保留在候选列表，模板图不删）。"""
+        cands = self.tc.get("candidates", [])
+        if not (0 <= idx < len(cands)):
+            return
+        cand = cands[idx]
+        wl = self.tc.get("watchlist") or []
+        kept = [it for it in wl if not self._same_item(cand, it)]
+        if len(kept) == len(wl):
+            self._toast("该装备不在监控清单中。", T.TEXT_DIM)
+            return
+        self.tc["watchlist"] = kept
+        self._save()
+        self._refresh()
+        self._toast(f"已移除监控：{cand.get('name', '?')}（候选仍保留）", T.TEXT_DIM)
+
     def _delete_item(self, idx):
-        wl = self.tc.get("watchlist", [])
-        if 0 <= idx < len(wl):
-            removed = wl.pop(idx)
-            self._save()
-            self._refresh()
-            self._toast(f"已删除：{removed.get('name', '?')}", T.TEXT_DIM)
+        """删除候选装备（若已在监控清单里一并移出监控；不删磁盘上的模板图）。"""
+        cands = self.tc.get("candidates", [])
+        if not (0 <= idx < len(cands)):
+            return
+        removed = cands.pop(idx)
+        wl = self.tc.get("watchlist") or []
+        kept = [it for it in wl if not self._same_item(removed, it)]
+        if len(kept) != len(wl):
+            self.tc["watchlist"] = kept
+        self._save()
+        self._refresh()
+        self._toast(f"已删除候选：{removed.get('name', '?')}", T.TEXT_DIM)
 
     # ------------------------------------------------------------------
     def _refresh(self):
@@ -748,32 +819,42 @@ class CalibrateDialog(ctk.CTkToplevel):
                              btn_cmd=lambda k=key, n=name: self._calibrate_template(k, n),
                              optional=optional)
 
-    # ---- 装备缩略图画廊（watchlist）----
+    # ---- 候选装备缩略图画廊（watchlist=True 的任务）----
     def _render_watchlist(self):
         if self.item_list is None:
             return
         from .common import load_thumb
         for w in self.item_list.winfo_children():
             w.destroy()
-        wl = self.tc.get("watchlist", [])
-        if not wl:
-            empty = ctk.CTkLabel(self.item_list, text="还没有装备，点右上「＋ 框选添加」。",
-                         font=self.fonts["body"], text_color=T.TEXT_DIM)
+        cands = self.tc.get("candidates", []) or []
+        if not cands:
+            empty = ctk.CTkLabel(self.item_list,
+                                 text="还没有候选装备，点右上「＋ 框选添加」；\n"
+                                      "再点候选上的「加入监控」加入监控清单。",
+                         font=self.fonts["body"], text_color=T.TEXT_DIM, justify="left")
             empty.grid(row=0, column=0, columnspan=self.n_cols, sticky="ew", padx=12, pady=16)
             T.bind_wraplength(empty, padding=20)
             return
-        for i, it in enumerate(wl):
+        for i, it in enumerate(cands):
             r, col = divmod(i, self.n_cols)
             rel = it.get("template")
             thumb = load_thumb(rel, self._thumbs, max_h=46) if rel else None
+            monitored = self._is_monitored(it)
+            btn_text = "移除监控" if monitored else "加入监控"
+            btn_cmd = ((lambda idx=i: self._remove_from_watchlist(idx)) if monitored
+                       else (lambda idx=i: self._add_to_watchlist(idx)))
             self._thumb_card(self.item_list, r, col, name=it.get("name", "?"),
                              thumb=thumb, has_path=bool(rel), rel=rel,
-                             btn_text="删除", danger_btn=True,
-                             btn_cmd=lambda idx=i: self._delete_item(idx))
+                             btn_text=btn_text, btn_cmd=btn_cmd,
+                             success_btn=not monitored,
+                             extra_btn_text="删除",
+                             extra_btn_cmd=lambda idx=i: self._delete_item(idx))
 
     # ---- 单张缩略图卡片（模板/装备共用）：名字+状态徽标 / 缩略图(占位) / 操作按钮，三态等高 ----
     def _thumb_card(self, parent, r, col, name, thumb, has_path, rel,
-                    btn_text, btn_cmd, danger_btn=False, optional=False):
+                    btn_text, btn_cmd, danger_btn=False, optional=False,
+                    extra_btn_text=None, extra_btn_cmd=None, extra_danger_btn=True,
+                    success_btn=False):
         ok = thumb is not None
         # 可选模板未标不算未就绪：用中性边框 + 「（可选）」徽标弱化，与必选未标的红色提示区分
         if optional and not ok:
@@ -814,12 +895,30 @@ class CalibrateDialog(ctk.CTkToplevel):
             ctk.CTkLabel(holder, text="○ 未标定", font=self.fonts["small"],
                          text_color=T.TEXT_DIM).grid(row=0, column=0)
 
-        ctk.CTkButton(card, text=btn_text, font=self.fonts["small"], height=30,
-                      corner_radius=T.RADIUS_SM, text_color=T.TEXT,
-                      fg_color=("transparent" if danger_btn else T.BTN),
-                      hover_color=(T.DANGER if danger_btn else T.BTN_HOVER),
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
+        n_btn = 2 if extra_btn_text else 1
+        for c in range(n_btn):
+            btn_row.grid_columnconfigure(c, weight=1, uniform="cardbtn")
+        if success_btn:
+            main_fg, main_hover, main_tc = T.SUCCESS, T.SUCCESS_HOVER, T.BG
+        elif danger_btn:
+            main_fg, main_hover, main_tc = "transparent", T.DANGER, T.TEXT
+        else:
+            main_fg, main_hover, main_tc = T.BTN, T.BTN_HOVER, T.TEXT
+        ctk.CTkButton(btn_row, text=btn_text, font=self.fonts["small"], height=30,
+                      corner_radius=T.RADIUS_SM, text_color=main_tc,
+                      fg_color=main_fg, hover_color=main_hover,
                       border_width=1, border_color=T.BORDER,
-                      command=btn_cmd).grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
+                      command=btn_cmd).grid(row=0, column=0, sticky="ew",
+                                            padx=(0, 4 if extra_btn_text else 0))
+        if extra_btn_text:
+            ctk.CTkButton(btn_row, text=extra_btn_text, font=self.fonts["small"], height=30,
+                          corner_radius=T.RADIUS_SM, text_color=T.TEXT,
+                          fg_color=("transparent" if extra_danger_btn else T.BTN),
+                          hover_color=(T.DANGER if extra_danger_btn else T.BTN_HOVER),
+                          border_width=1, border_color=T.BORDER,
+                          command=extra_btn_cmd).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
     def _save(self):
         # 共享区（活动/背包列表）由 _target_regions 的闭包单独存共享件（tasks.shared），

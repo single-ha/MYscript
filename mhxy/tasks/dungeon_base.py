@@ -148,6 +148,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
         self._end_prev = None      # 收尾兜底：上一帧截图 / 连续静止计时 / 时刻（副本结束后的静止画面）
         self._end_still = 0.0
         self._end_prev_t = 0.0
+        self._popup_guard_warned = False  # 进本等待期「弹窗守卫未生效」提示只打一次
 
     # ==================================================================
     # preflight：读取共享 tasks.dungeon 资产（组队模板+副本共用模板）检查
@@ -712,24 +713,35 @@ class DungeonBaseTask(TuoyingFlow, Task):
           ② 拓印弹窗（拓印标题）→ 自动临摹+上传，完成后队长重新点「进入」再继续轮询（封顶 tuoying_reenter_max 次）；
           ③ 准备弹窗/队员准备（标了「准备」按钮模板才启用，见 _process_ready_once）→ 轮询各**队员**窗口点「准备」，
              队长弹窗没有准备按钮、绝不等队长；队员也可能直接进本（副本内标志出现即视为就绪）。
-        本轮在等待窗内始终没见到进本标识 → 回队长重点「进入」，外层最多重试 enter_retry_max 次。
-        返回 True=进本成功；False=中止（点不进/拓印失败/重试用尽）。"""
+        等待超时仅在「选择副本」界面仍在（点击没生效）或侠士队员未就绪时回队长重点「进入」；
+        若点击后界面已关闭，则延长等待进本（enter_dialog_gone_wait_sec），不再盲搜「进入」后中止。
+        返回 True=进本成功（或界面已关闭按已进本交副本内轮询）；False=中止（点不进/拓印失败/重试用尽）。"""
         retries = max(1, int(loop.get("enter_retry_max", 3)))
         retry_pause = loop.get("enter_retry_pause", 1.2)
+        clicked_once = False
         for attempt in range(1, retries + 1):
             if ctx.should_stop():
                 return False
-            if not self._click_enter_multi(ctx, loop, regions, threshold, step_to):
-                ctx.log(f"{self.title}「进入」未点到（第 {attempt} 次），中止。", level="error")
-                return False
-            self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+            clicked = self._click_enter_multi(ctx, loop, regions, threshold, step_to)
+            if not clicked:
+                if clicked_once:
+                    # 之前已经点过「进入」：现在找不到按钮，多半是选择副本界面已关闭（已进本/加载中），
+                    # 不再按「未点到」直接中止，交给进本等待确认。
+                    ctx.log(f"{self.title}未再识别到「进入」（选择副本界面可能已关闭），继续等待进本确认…",
+                            level="warn")
+                else:
+                    ctx.log(f"{self.title}「进入」未点到（第 {attempt} 次），中止。", level="error")
+                    return False
+            else:
+                clicked_once = True
+                self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
 
             outcome = self._await_entered_unified(ctx, assignments, loop, regions, threshold, step_to)
             if outcome == "ok":
                 return True
             if outcome == "abort":
                 return False
-            # "retry"：本轮等待窗内没确认进本 → 回队长重点「进入」
+            # "retry"：本轮等待窗内未确认进本（选择副本界面仍在/侠士队员未就绪）→ 回队长重点「进入」
             ctx.log(f"点「进入」后未确认已进本（第 {attempt} 次），返回队长重新点「进入」…", level="warn")
             self._focus(ctx)
             self._interruptible_sleep(ctx, self._jitter(retry_pause, ctx))
@@ -737,24 +749,101 @@ class DungeonBaseTask(TuoyingFlow, Task):
                 "或准备确认后未验到进本），中止。", level="error")
         return False
 
+    def _selection_dialog_visible(self, cur, threshold):
+        """当前画面里是否还看得到「选择副本」界面的「进入」按钮（True/False/None=无法判断）。
+
+        点完「进入」后对话框会关闭：据此区分「点击没生效（界面仍在）」与
+        「点击已生效、正在加载/已进本（界面已关闭）」。"""
+        tpl = self.flags.get(self._enter_key()) if self.flags else None
+        if cur is None or tpl is None:
+            return None
+        return vision.match(cur, tpl, threshold) is not None
+
+    def _popup_guard_state(self, ctx):
+        """返回 (弹窗守卫总开关是否开, popup_close 模板是否可用)。"""
+        cfg = (getattr(ctx, "cfg", None) or {})
+        pg = cfg.get("popup_guard") or {}
+        enabled = bool(pg.get("enabled", True))
+        shared = ((cfg.get("tasks") or {}).get("shared") or {})
+        path = (shared.get("templates") or {}).get("popup_close")
+        ok = False
+        if path:
+            try:
+                ok = vision.load_template(path) is not None
+            except Exception:
+                ok = False
+        return enabled, ok
+
+    def _warn_popup_guard_if_unavailable(self, ctx):
+        """进本等待开始时提示一次：守卫开着但没标 popup_close，弹窗遮挡时无法自动关闭。"""
+        if getattr(self, "_popup_guard_warned", False):
+            return
+        enabled, ok = self._popup_guard_state(ctx)
+        if enabled and not ok:
+            self._popup_guard_warned = True
+            ctx.log("弹窗守卫未生效：未标定或找不到「弹窗关闭按钮(popup_close)」模板，"
+                    "进本期间若有弹窗遮挡将无法自动关闭。", level="warn")
+
+    def _entry_wait_state_text(self, ctx, dialog_visible):
+        """进本等待超时时的现场状态文本（写进日志便于核对是加载慢还是弹窗挡）。"""
+        pg_enabled, pc_ok = self._popup_guard_state(ctx)
+        try:
+            fg = bool(ctx.window.is_foreground())
+        except Exception:
+            fg = False
+        if dialog_visible is True:
+            dialog_txt = "仍在"
+        elif dialog_visible is False:
+            dialog_txt = "已关闭"
+        else:
+            dialog_txt = "未知"
+        return (f"选择副本界面={dialog_txt}，弹窗守卫={'开' if pg_enabled else '关'}，"
+                f"popup_close={'可用' if pc_ok else '未标定/缺失'}，"
+                f"队长窗口前台={'是' if fg else '否'}，"
+                f"拓印挂起={'是' if getattr(self, '_trace_active', False) else '否'}")
+
+    def _save_entry_timeout_capture(self, ctx, fallback_scene):
+        """进本等待超时留证：保存整窗截图（路径由 _save_capture 按日期目录打印）。"""
+        scene = None
+        try:
+            rect = ctx.window.rect()
+            if rect is not None:
+                scene = ctx.window.grab_screen(rect)
+        except Exception:
+            scene = None
+        if scene is None:
+            scene = fallback_scene
+        if scene is None:
+            return None
+        return self._save_capture(ctx, scene, "dungeon_enter_timeout")
+
     # ---- 统一轮询：进本标识 / 拓印弹窗 / 准备弹窗 三信号，普通侠士共用 ----
     def _await_entered_unified(self, ctx, assignments, loop, regions, threshold, step_to):
         """点完「进入」后的单一等待循环（无 cat 分叉）。返回 "ok"/"retry"/"abort"，语义见
         _enter_with_tuoying。拓印重进在本循环内消化（封顶 tuoying_reenter_max 次）；准备按钮模板
-        未标定时不做队员轮询（普通本默认如此，避免无谓切前台），只盯进本标识与拓印。"""
+        未标定时不做队员轮询（普通本默认如此，避免无谓切前台），只盯进本标识与拓印。
+
+        超时区分：选择副本界面的「进入」仍在 → retry（让队长重点）；界面已关闭 → 延长等待
+        enter_dialog_gone_wait_sec（加载慢/弹窗遮挡），等满仍无标识则存现场截图并按已进本返回 ok，
+        交给副本内轮询继续，不再去搜 30s「进入」后中止。"""
+        self._warn_popup_guard_if_unavailable(ctx)
+        ready_tpl = self.flags.get("ready")
         # 等待窗：标了「准备」按钮（侠士）用 confirm_sec（原队员准备总超时）；否则用 enter_check_sec（普通进本校验窗）
-        if self.flags.get("ready") is not None:
+        if ready_tpl is not None:
             wait_sec = float(loop.get("confirm_sec", 40))
         else:
             wait_sec = float(loop.get("enter_check_sec", 10.0))
-        deadline = time.time() + wait_sec
+        dialog_gone_wait = max(0.0, float(loop.get("enter_dialog_gone_wait_sec", 30.0)))
+        start_t = time.time()
+        deadline = start_t + wait_sec
         tick = 0.4
         tuo_reenter_max = max(1, int(loop.get("tuoying_reenter_max", 3)))
         tuo_reenters = 0
         members = [(w, r) for (w, r) in assignments if r != TeamFormation.ROLE_CAPTAIN]
-        ready_tpl = self.flags.get("ready")
         tuo_title = self._tuo_assets(ctx)["title"]
         ready_logged = False
+        dialog_gone = False
+        extended = False
 
         while not ctx.should_stop():
             # 始终在队长窗口检测（队员准备点击会短暂切前台，点完/无命中时由 _process_ready_once 收尾回队长）
@@ -785,7 +874,10 @@ class DungeonBaseTask(TuoyingFlow, Task):
                     return "abort"
                 ctx.log("拓印临摹完成，队长重新点「进入」…", level="info")
                 self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
-                deadline = time.time() + wait_sec
+                start_t = time.time()
+                deadline = start_t + wait_sec
+                dialog_gone = False
+                extended = False
                 continue
 
             # ③ 准备：标了「准备」按钮才轮询各队员窗口点准备（队长不等）；可选 ready_popup 仅作提示信号
@@ -801,14 +893,40 @@ class DungeonBaseTask(TuoyingFlow, Task):
                     # 队员全部就绪/已进本：剩下只等队长窗口的进本标识（下一拍 ① 承接）
                     self._focus(ctx)
 
-            if time.time() > deadline:
+            # 选择副本界面状态：点完「进入」后该界面会关闭，用来区分「点击没生效」与「已生效/加载中」
+            dialog_visible = self._selection_dialog_visible(cur, threshold)
+            if dialog_visible is False and not dialog_gone:
+                dialog_gone = True
+                ctx.log("「选择副本」界面已关闭，点击已生效，继续等待进本标识…", level="info")
+            elif dialog_visible is True and dialog_gone:
+                ctx.log("「选择副本」界面重新出现，判定尚未进本，返回队长重新点「进入」。", level="warn")
+                return "retry"
+
+            now = time.time()
+            if now > deadline:
                 if ready_tpl is not None and members:
                     names = "、".join(w.label for w, _ in members)
                     ctx.log(f"等「准备/进本」超时 {wait_sec:.0f}s，仍未就绪：{names} → "
                             "交回队长重新点「进入」。", level="warn")
+                    return "retry"
+                if not dialog_gone:
+                    vis_txt = "仍在" if dialog_visible is True else "状态未知"
+                    ctx.log(f"点「进入」后 {wait_sec:.0f}s 内未见进本标识（选择副本界面{vis_txt}），"
+                            "返回队长重新点「进入」。", level="warn")
+                    return "retry"
+                if not extended and dialog_gone_wait > 0:
+                    extended = True
+                    deadline = now + dialog_gone_wait
+                    ctx.log(f"点「进入」后 {wait_sec:.0f}s 内未见进本标识，但「选择副本」界面已关闭"
+                            f"（已进本/加载中），继续等待进本最多 {dialog_gone_wait:.0f}s…", level="warn")
                 else:
-                    ctx.log(f"点「进入」后 {wait_sec:.0f}s 内未见进本标识，返回队长重新点「进入」。", level="warn")
-                return "retry"
+                    total = max(0.0, now - start_t)
+                    state_txt = self._entry_wait_state_text(ctx, dialog_visible)
+                    self._save_entry_timeout_capture(ctx, cur)
+                    ctx.log(f"点「进入」后累计 {total:.0f}s 未见进本标识，但「选择副本」界面已关闭"
+                            f"（可能加载慢或被弹窗遮挡）；{state_txt}；按已进本继续副本内轮询。",
+                            level="warn")
+                    return "ok"
             self._interruptible_sleep(ctx, self._jitter(tick, ctx))
         return "abort"
 

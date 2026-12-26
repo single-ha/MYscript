@@ -90,6 +90,60 @@ def is_main_screen(cfg, window, threshold=None, region=None):
     return vision.match(scene, tpl, threshold) is not None
 
 
+def _dungeon_scene_template_paths(cfg):
+    """副本内标识模板路径（仅用于区分「副本内」与主界面，不参与副本流程判定）。
+
+    取 tasks.dungeon.templates 的 skip/skip_new/enter/clock 与 tasks.shared.templates 的
+    clock（task_config 会把共享 clock 叠加进 dungeon；这里直接读原始 cfg，故两处都看）。
+    """
+    try:
+        tasks = ((cfg or {}).get("tasks", {}) or {})
+    except AttributeError:
+        return []
+    dun = (tasks.get("dungeon") or {}).get("templates") or {}
+    shared = (tasks.get("shared") or {}).get("templates") or {}
+    out = []
+    for val in (dun.get("skip"), dun.get("skip_new"), dun.get("enter"),
+                shared.get("clock"), dun.get("clock")):
+        for p in cfg_mod.tpl_paths(val):
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def is_in_dungeon(cfg, window, threshold=None, scene=None):
+    """判断当前窗口画面是否在副本内：认出任意副本专属标识（skip/skip_new/enter/clock）即算。
+
+    副本内也有商城图标（shop_icon），is_main_screen 单凭它会把副本内误判为主界面；
+    Task._ensure_main_screen 用它做排除，避免下一任务在副本里被当成主界面开跑。
+
+    返回：
+      True  = 画面里认出副本内标识 → 在副本内
+      False = 已标定至少一个副本内标识、抓图正常，但都没认出来 → 不在副本内
+      None  = 无法判断（未标定任何副本内标识 / 模板文件缺失 / 窗口没定位 / 抓图失败）
+    """
+    if threshold is None:
+        threshold = cfg_mod.match_threshold(cfg)
+    paths = _dungeon_scene_template_paths(cfg)
+    if not paths:
+        return None
+    rect = window.rect()
+    if rect is None:
+        return None
+    sc = scene if scene is not None else window.grab_screen(rect)
+    if sc is None:
+        return None
+    usable = False
+    for p in paths:
+        tpl = vision.load_template(p)
+        if tpl is None:
+            continue
+        usable = True
+        if vision.match(sc, tpl, threshold) is not None:
+            return True
+    return False if usable else None
+
+
 def find_popup_close(cfg, window, threshold=None):
     """弹窗守卫的探测原语：在当前窗口画面里找活动/公告弹窗右上角的「×」关闭按钮
     （tasks.shared.templates.popup_close，可选共享模板，在「任务配置」页「全局共享标定」卡里标）。

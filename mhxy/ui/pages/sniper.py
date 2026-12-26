@@ -28,6 +28,7 @@ class SniperPage(ctk.CTkFrame):
         self._starting = False       # preflight 后台进行中标志（防重复点击起多个启动线程）
         self._cal_dialog = None
         self._thumbs = []  # 防止缩略图被 GC
+        self._wl_vars = []  # 监控清单每行的开关变量，防被 GC
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -155,17 +156,21 @@ class SniperPage(ctk.CTkFrame):
 
     def _render_watchlist(self, items):
         # 内容没变就别重建：切页时 refresh 会反复调到这里，整段拆了重画是「切页卡顿」的来源之一。
-        sig = [(it.get("name"), it.get("template"), it.get("max_price")) for it in items]
+        sig = [(it.get("name"), it.get("template"), it.get("max_price"),
+                bool(it.get("enabled", True))) for it in items]
         if sig == getattr(self, "_wl_sig", None):
             return
         self._wl_sig = sig
         for w in self.list_frame.winfo_children():
             w.destroy()
         self._thumbs.clear()
-        self.lbl_count.configure(text=f"{len(items)} 件")
+        self._wl_vars.clear()
+        on_cnt = sum(1 for it in items if it.get("enabled", True))
+        self.lbl_count.configure(text=f"共 {len(items)} 件 · 开启 {on_cnt} 件")
 
         if not items:
-            empty = ctk.CTkLabel(self.list_frame, text="还没有要抢的装备。\n点上方「标定 / 加装备」添加。",
+            empty = ctk.CTkLabel(self.list_frame,
+                                 text="监控清单还是空的。\n点上方「标定 / 加装备」框选候选并点「加入监控」。",
                                  font=self.fonts["body"], text_color=T.TEXT_DIM, justify="left")
             empty.grid(row=0, column=0, sticky="ew", padx=12, pady=20)
             bind_wraplength(empty)
@@ -190,14 +195,41 @@ class SniperPage(ctk.CTkFrame):
             ptxt = "不限价（命中即抢）" if price is None else f"参考价 ≤ {price}"
             ctk.CTkLabel(info, text=ptxt, font=self.fonts["small"], text_color=T.TEXT_DIM).pack(anchor="w")
 
+            var = ctk.BooleanVar(value=bool(it.get("enabled", True)))
+            self._wl_vars.append(var)
+            sw = ctk.CTkSwitch(row, text="启用", variable=var, width=44, font=self.fonts["small"],
+                               progress_color=T.ACCENT, fg_color=T.BTN, button_color=T.ON_ACCENT,
+                               command=lambda idx=i, v=var: self._toggle_item(idx, v))
+            sw.grid(row=0, column=2, padx=(6, 0))
+            Tooltip(sw, "打开：执行任务时监控这件装备；关闭：保留在监控清单但执行时不监控。", self.fonts)
+
             ctk.CTkButton(row, text="删除", font=self.fonts["small"], height=28, width=52,
                           corner_radius=T.RADIUS_SM, fg_color="transparent", hover_color=T.DANGER, text_color=T.TEXT,
                           border_width=1, border_color=T.BORDER,
-                          command=lambda idx=i: self._delete_item(idx)).grid(row=0, column=2, padx=10)
+                          command=lambda idx=i: self._delete_item(idx)).grid(row=0, column=3, padx=10)
 
     def _load_thumb(self, template_rel):
         # 逻辑已抽成模块级 load_thumb（多页共享）；保留本方法名兼容现有调用。
         return load_thumb(template_rel, self._thumbs)
+
+    def _toggle_item(self, idx, var):
+        """切换某件监控清单道具的开关（落盘 enabled；执行任务只监控开关打开的）。"""
+        enabled = bool(var.get())
+        tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
+        wl = tc.get("watchlist", [])
+        if not (0 <= idx < len(wl)):
+            return
+        wl[idx]["enabled"] = enabled
+        cfg_mod.set_task_config(self.app.cfg, self.TASK_NAME, tc)
+        cfg_mod.save_config(self.app.cfg)
+        name = wl[idx].get("name", "?")
+        self._log_line(f"监控开关已{'打开' if enabled else '关闭'}：{name}"
+                       + ("" if enabled else "（执行时不监控）"), "info")
+        # 同步计数/清单缓存，但不重建整表（避免点开关时闪烁）
+        on_cnt = sum(1 for it in wl if it.get("enabled", True))
+        self.lbl_count.configure(text=f"共 {len(wl)} 件 · 开启 {on_cnt} 件")
+        self._wl_sig = [(it.get("name"), it.get("template"), it.get("max_price"),
+                         bool(it.get("enabled", True))) for it in wl]
 
     def _delete_item(self, idx):
         tc = cfg_mod.task_config(self.app.cfg, self.TASK_NAME)
