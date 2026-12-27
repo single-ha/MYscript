@@ -7,6 +7,10 @@
 「翻包裹 + 逐物使用/丢弃/出售」。每个号的背包整理是自带内循环、一气呵成式的扫描（与滚轮查找同原则：
 在同一个号上跑完再切下一个），故多开走简单的「逐号 activate→organize」循环，不需要非阻塞轮转。
 
+「工具→整理背包」页的窗口选择仿照抢关注：选择只保存在页面内存，启动时快照注入本次运行配置的
+tasks.organize_bag.targets，不进配置文件、不看全局 targets；日常任务链里的「整理背包」步骤/旧版
+自动整理背包不经过本任务，仍在各窗口自己的上下文上直接整理，不受这里的选择影响。
+
 配置/标定放共享命名空间 tasks.organize_bag（动作按钮模板、物品清单 items）；
 背包列表区 bag_list 属公共区域，在「任务配置」页「全局共享标定」卡统一标定（全任务共用，留空=整窗检测）。
 """
@@ -46,6 +50,30 @@ class OrganizeBagTask(Task):
         "watchlist": False,
     }
 
+    # ---- 任务专用窗口选择（每次运行前由页面勾选并注入本次运行配置，不进配置文件、不看全局 targets）----
+    @staticmethod
+    def _organize_targets(ctx):
+        return (ctx.task_cfg(_NS).get("targets") or {})
+
+    @staticmethod
+    def _has_organize_selection(targets):
+        if targets.get("multi_indices"):
+            return True
+        si = targets.get("single_index")
+        return ((not targets.get("multi")) and isinstance(si, int)
+                and not isinstance(si, bool) and si >= 0)
+
+    def _selected_windows(self, ctx):
+        """按整理背包自己选的窗口解析（不看全局 cfg["targets"]）。"""
+        targets = self._organize_targets(ctx)
+        if not self._has_organize_selection(targets):
+            return []
+        return ctx.select_windows(targets=targets)
+
+    def _is_multi_selection(self, ctx):
+        targets = self._organize_targets(ctx)
+        return bool(targets.get("multi")) or len(targets.get("multi_indices") or []) > 1
+
     def preflight(self, ctx):
         problems = []
         tc = ctx.task_cfg(_NS)
@@ -68,20 +96,25 @@ class OrganizeBagTask(Task):
         if missing:
             problems.append("以下动作用到的按钮模板还没标定：" + "、".join(missing)
                             + " —— 请点「标定（整理背包）」框选")
-        if not ctx.select_windows():
-            problems.append("没选到任何目标窗口 —— 请先「选择窗口」")
+        targets = self._organize_targets(ctx)
+        if not self._has_organize_selection(targets):
+            problems.append("整理背包还没选择窗口 —— 请在「整理背包」页「选择窗口：」处勾选要操作的号"
+                            "（与侧栏「选择窗口」互相独立）")
+        elif not self._selected_windows(ctx):
+            problems.append("没找到整理背包所选窗口 —— 请确认游戏已打开，并在「整理背包」页重新勾选")
         return (len(problems) == 0), problems
 
     def _run(self, ctx):
         tc = ctx.task_cfg(_NS)
         dry_run = False
-        wins = ctx.select_windows()
+        wins = self._selected_windows(ctx)
         if not wins:
-            ctx.log("没选到任何目标窗口，已停止。", level="error")
+            ctx.log("没找到整理背包所选窗口，已停止 —— 请确认游戏已打开，并在「整理背包」页重新勾选。",
+                    level="error")
             return
         if not self._is_admin():
             ctx.log("⚠ 当前非管理员：游戏前台时鼠标/键盘注入可能被拦截，建议以管理员重开。", level="warn")
-        multi = ctx.cfg.get("targets", {}).get("multi", False) and len(wins) > 1
+        multi = self._is_multi_selection(ctx) and len(wins) > 1
         if dry_run:
             ctx.log("整理背包·演练：只识别物品+打日志，不执行任何动作。", level="warn")
         total = 0

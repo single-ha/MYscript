@@ -488,8 +488,9 @@ DEFAULT_CONFIG = {
     "match_threshold": 0.9,
 
     # ---- 目标窗口选择（基础特性，供其它任务共享）----
-    #   「抢关注」「抢非珍品」不用这里的全局选择：两者各自在任务页「选择窗口：」勾选，仅本次运行内存生效，
-    #   启动时注入运行配置副本，不落盘、不影响此处的全局 targets、也互不影响。
+    #   「抢关注」「抢非珍品」「工具→整理背包」不用这里的全局选择：各自在任务页「选择窗口：」勾选，
+    #   仅本次运行内存生效，启动时注入运行配置副本，不落盘、不影响此处的全局 targets、也互不影响。
+    #   日常任务链里的整理背包/旧版自动整理背包也不看工具页选择，仍按各窗口自己的上下文直接整理。
     #   其余任务基于它确定「操作哪个号」：单开=选 1 个窗口，多开=选多个号轮流操作。
     #   窗口身份用「屏幕位置序号」(左→右，见 window.locate_all 排序)——三个号标题相同、HWND 重启会变，
     #   按摆放位置认号最稳。检测区(listing/scene)留空即「整窗检测」，无需框大区域。
@@ -1042,6 +1043,9 @@ DEFAULT_CONFIG = {
         #   翻包裹找到用户标定的物品图，按各自动作逐个 使用/丢弃/出售。核心在 core.inventory.InventoryOrganizer。
         #   标定的区域/按钮模板/物品清单都放共享命名空间 tasks.organize_bag，与具体任务解耦。
         "organize_bag": {
+            # 工具页窗口选择不存配置：由「整理背包」页「选择窗口：」勾选框在内存中保存，
+            # 每次启动时快照注入本次运行的 tasks.organize_bag.targets（不写回配置文件）；
+            # 日常链整理背包步骤/自动整理背包不读它。
             "auto_organize": False,              # true=旧版「自动整理背包」（界面：日常流程控制顶部开关）：
                                                  #   只在任务交接处触发（旧结构链/无整理背包步骤时），检测到背包满图标才整理；
                                                  #   日常流程里的「整理背包」步骤不检测满、直接整理。
@@ -1338,12 +1342,13 @@ def _migrate_daily_timing_inline(cfg):
 
 
 def _migrate_drop_ephemeral_window_targets(cfg):
-    """一次性迁移（2026-12-19）：抢关注 / 抢非珍品的窗口选择改为页面内存勾选、每次运行前临时注入，
-    不再写入配置文件。清掉旧配置里可能残留的 tasks.sniper.targets 与
-    tasks.snipe_nonpremium.targets（含旧 selected_hwnds）。返回是否改动（改动由 load_config 存盘）。"""
+    """一次性迁移（2026-12-19）：抢关注 / 抢非珍品 / 工具→整理背包的窗口选择改为页面内存勾选、
+    每次运行前临时注入，不再写入配置文件。清掉旧配置里可能残留的 tasks.sniper.targets、
+    tasks.snipe_nonpremium.targets、tasks.organize_bag.targets（含旧 selected_hwnds）。
+    返回是否改动（改动由 load_config 存盘）。"""
     changed = False
     tasks = cfg.get("tasks") or {}
-    for name in ("sniper", "snipe_nonpremium"):
+    for name in ("sniper", "snipe_nonpremium", "organize_bag"):
         tc = tasks.get(name)
         if isinstance(tc, dict) and "targets" in tc:
             tc.pop("targets", None)

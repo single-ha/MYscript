@@ -2,6 +2,8 @@
 """整理背包页：跨任务共享能力的独立入口（随工具页启用后迁到这里）。
 独立页面类，由 App 统一导入（App.PAGE_CLASSES）。"""
 
+import copy
+
 import customtkinter as ctk
 
 from .. import theme as T
@@ -10,6 +12,7 @@ from ...core.runner import TaskRunner
 from ...tasks import get_task
 from ...tasks.organize_bag import OrganizeBagTask
 from ..common import Card, bind_wraplength, param_entry
+from ..inline_windows import InlineWindowSelector
 
 # 完成度统计用的模板清单 = 「标定（整理背包）」窗口展示的同一份 spec（唯一事实源，二者永不漂移）。
 # 只统计【必需】模板（可选模板第4元=True，如「更多按钮」不参与分数线），避免出现「9/10 却已就绪」。
@@ -30,6 +33,7 @@ class OrganizeBagPage(ctk.CTkFrame):
         self.app = app
         self.fonts = app.fonts
         self.runner = None
+        self._starting = False            # preflight 后台进行中标志（防重复点击起多个启动线程）
         self._ob_cal_dialog = None        # 「标定（整理背包）」去重槽
         self.btn_action = None            # 「一键整理」按钮（build_body 后填充）
 
@@ -83,6 +87,14 @@ class OrganizeBagPage(ctk.CTkFrame):
                       border_width=1, border_color=T.BORDER,
                       command=self.refresh).pack(side="left")
 
+        # 第二行：整理背包专用窗口选择（仅存页面内存，每次运行前勾选；不写配置文件）。
+        # 只影响本页「一键整理」，不写入全局 targets，也不影响日常任务链里的整理背包步骤。
+        winrow = ctk.CTkFrame(card, fg_color="transparent")
+        winrow.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
+        self.win_selector = InlineWindowSelector(winrow, self.app, self.fonts,
+                                                 on_change=self._on_windows_changed)
+        self.win_selector.pack(side="left")
+
     # ---- 主体：完成度 + 运行说明 ----
     def _build_body(self):
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -124,6 +136,8 @@ class OrganizeBagPage(ctk.CTkFrame):
     # ------------------------------------------------------------------
     def refresh(self):
         self.app.cfg = cfg_mod.load_config()
+        # 整理背包专用窗口选择（页面内存，不落盘）
+        self.win_selector.refresh(force=True)
         ob_tc = cfg_mod.task_config(self.app.cfg, "organize_bag")
         items = ob_tc.get("items", []) or []
         tpl = ob_tc.get("templates", {}) or {}
@@ -210,6 +224,29 @@ class OrganizeBagPage(ctk.CTkFrame):
         except Exception as e:
             self.app.toast(f"打开物品管理失败：{e}")
 
+    # ---- 整理背包专用窗口勾选（仅页面内存，启动时快照注入本次运行配置，不落盘）----
+    def _on_windows_changed(self, idxs):
+        if not idxs:
+            self._log_line("整理背包窗口选择已清空（运行前请勾选要操作的号）。", "warn")
+            return
+        txt = "、".join(f"号{i + 1}" for i in idxs)
+        self._log_line(f"整理背包窗口已选择：{txt}", "info")
+
+    def _require_selection(self):
+        if self.win_selector.has_selection():
+            return True
+        self._log_line("未选择窗口：请先在「选择窗口：」处勾选要操作的号，再点一键整理。", "error")
+        return False
+
+    def _targets_snapshot(self):
+        """把页面当前勾选快照成 targets 结构（只注入本次运行配置，不写配置文件）。"""
+        idxs = sorted(self.win_selector.selected_indices())
+        return {
+            "multi": len(idxs) > 1,
+            "single_index": idxs[0] if len(idxs) == 1 else None,
+            "multi_indices": idxs,
+        }
+
     # ---- 运行控制 ----
     def _toggle_run(self):
         if getattr(self, "_starting", False):
@@ -219,6 +256,8 @@ class OrganizeBagPage(ctk.CTkFrame):
             self._log_line("正在停止整理…", "warn")
             self.btn_run.configure(text="停止中…", state="disabled")
             return
+        if not self._require_selection():
+            return
         # 只读最新配置开跑，运行时直接整理。
         cfg = cfg_mod.load_config()
         self.app.cfg = cfg
@@ -226,8 +265,13 @@ class OrganizeBagPage(ctk.CTkFrame):
         if task_cls is None:
             self._log_line("找不到整理背包任务。", "error")
             return
+        # 专用窗口选择只注入本次运行配置的副本，不改全局 targets、不写配置文件。
+        run_cfg = copy.deepcopy(self.app.cfg)
+        tc = cfg_mod.task_config(run_cfg, self.TASK_NAME)
+        tc["targets"] = self._targets_snapshot()
+        cfg_mod.set_task_config(run_cfg, self.TASK_NAME, tc)
         # 异步启动：preflight 的窗口枚举放后台，避免冻住 UI。
-        self.runner = TaskRunner(task_cls(), self.app.cfg)
+        self.runner = TaskRunner(task_cls(), run_cfg)
         self._starting = True
         self.btn_run.configure(text="启动中…", state="disabled")
 
@@ -248,6 +292,8 @@ class OrganizeBagPage(ctk.CTkFrame):
 
     def pump(self):
         """被 App._tick 周期调用：抽干日志队列、检测运行结束。"""
+        if self.winfo_ismapped():
+            self.win_selector.refresh()
         if self.runner:
             for level, msg, _src in self.runner.drain_logs():
                 self._log_line(msg, level)
