@@ -482,6 +482,54 @@ class SettingsPage(ctk.CTkFrame):
         toast_color = T.DANGER if result.status in (updater.DIRTY, updater.DIVERGED,
                                                      updater.FAILED) else None
         self.app.toast(result.message, toast_color)
+        if getattr(result, "need_restart", False) or result.status == updater.UPDATED:
+            self._ask_restart_after_update()
+
+    def _ask_restart_after_update(self):
+        """更新成功后的重启确认弹窗：是=立即重启程序，否=只关闭弹窗。"""
+        from tkinter import messagebox
+        running = False
+        fn_running = getattr(self.app, "_any_running", None)
+        if callable(fn_running):
+            try:
+                running = bool(fn_running())
+            except Exception:
+                running = False
+        msg = ("更新已完成，需要重启程序后新版本才会生效。\n\n"
+               "是否立即重启程序？\n\n"
+               "是：立即重启程序\n"
+               "否：关闭弹窗（稍后可手动重启）")
+        if running:
+            msg += "\n\n注意：当前有任务正在运行，立即重启会停止这些任务。"
+        if messagebox.askyesno("更新完成", msg):
+            self._restart_app()
+
+    def _restart_app(self):
+        """停掉任务 → 启动新实例 → 关闭当前窗口。自动重启失败则提示手动重启。"""
+        from tkinter import messagebox
+        app = self.app
+        stop_fn = getattr(app, "stop_all_tasks", None)
+        if callable(stop_fn):
+            try:
+                stop_fn()
+            except Exception:
+                pass
+        try:
+            updater.restart_process()
+        except Exception as e:
+            messagebox.showerror(
+                "重启失败",
+                f"自动重启失败：{e}\n请手动关闭并重新打开程序。")
+            return False
+        try:
+            close_fn = getattr(app, "_on_close", None)
+            if callable(close_fn):
+                close_fn()
+            else:
+                app.destroy()
+        except Exception:
+            pass
+        return True
 
     def _set_update_status(self, text, color):
         try:

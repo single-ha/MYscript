@@ -7,7 +7,8 @@
     返回 UNSUPPORTED 由界面提示「请重新下载新版」，绝不抛异常崩溃。
   · 更新前【先 fetch 再检测】：本地有未提交改动、或本地与远端分歧（无法快进）→ 中止并
     提示原因，绝不 reset/强制覆盖。只有工作区干净且能快进时才 merge --ff-only。
-  · 本模块只负责拉取，不自动重启进程（避免中断正在跑的任务）；成功后由界面提示手动重启。
+  · 本模块只负责拉取，不在后台自动重启进程（避免静默中断正在跑的任务）；更新成功后
+    由界面弹窗询问用户是否立即重启。
 
 所有 subprocess 都是阻塞调用，UI 必须放到后台线程执行（见 settings 页 _check_update），
 不能在 Tk 主线程跑，否则 fetch 网络等待会把界面卡死。
@@ -40,7 +41,7 @@ _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 class UpdateResult:
     """一次检查更新的结果。status 取本模块顶部常量；message 给用户看的结论，
-    detail 是可展开的细节（新提交/改动文件数/报错原文），need_restart=True 时界面要提示手动重启。"""
+    detail 是可展开的细节（新提交/改动文件数/报错原文），need_restart=True 时界面要弹窗询问重启。"""
 
     def __init__(self, status, message, detail="", need_restart=False):
         self.status = status
@@ -172,7 +173,7 @@ def check_for_update(repo_root=None):
                 detail_lines.append(f"  …另有 {len(commits) - MAX_COMMITS_IN_DETAIL} 条未列出")
         if files:
             detail_lines.append(f"改动文件 {len(files)} 个。")
-        detail_lines.append("请手动关闭并重新打开程序，新版本才会生效。")
+        detail_lines.append("请重启程序，新版本才会生效。")
         return UpdateResult(
             UPDATED,
             f"更新完成：快进拉取了 {len(commits) or '若干'} 个新提交。",
@@ -182,3 +183,41 @@ def check_for_update(repo_root=None):
         return UpdateResult(FAILED, "git 操作超时，更新中止。")
     except OSError as e:
         return UpdateResult(FAILED, f"调用 git 失败，更新中止：{e}")
+
+
+# ----------------------------------------------------------------------
+# 重启程序（更新完成后由界面确认弹窗触发）
+# ----------------------------------------------------------------------
+_DETACHED_PROCESS = 0x00000008
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
+def restart_command():
+    """构造重启后的启动命令：尽量回到与当前相同的程序入口。
+
+    - 打包成 exe（frozen）：直接重新运行 sys.executable（带原命令行参数）；
+    - 源码运行：优先用项目根 start.py（统一走依赖检查/提权/无黑窗入口），
+      解释器优先选同目录 pythonw.exe，避免重启后多出一个黑色控制台窗口。
+    """
+    if getattr(sys, "frozen", False):
+        return [sys.executable] + list(sys.argv[1:])
+    start_py = os.path.join(str(config.PROJECT_ROOT), "start.py")
+    script = start_py if os.path.isfile(start_py) else os.path.abspath(sys.argv[0])
+    exe = sys.executable
+    pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    if os.path.isfile(pyw):
+        exe = pyw
+    return [exe, script] + list(sys.argv[1:])
+
+
+def restart_process(cwd=None):
+    """以分离进程方式启动新实例，返回启动命令；Popen 失败会抛异常由调用方提示。"""
+    cmd = restart_command()
+    kwargs = {
+        "cwd": str(config.PROJECT_ROOT) if cwd is None else str(cwd),
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen(cmd, **kwargs)
+    return cmd
