@@ -176,6 +176,10 @@ class Task:
             except Exception as e:
                 ctx.log(f"录屏启动异常（已忽略，继续任务）：{e}", level="warn")
         try:
+            # 开局后台预热 OCR（识别引擎 + 检测兜底引擎）：所有任务共用，避免运行到中途
+            # 首次调用 OCR 时才同步加载模型（冷启动可达数秒），卡住同一拍的小闹钟/读价/点击。
+            ocr_mod.preload_async()
+            ocr_mod.preload_det_async()
             # 显式红/蓝补充检查（所有已选窗口）：放在「确保主界面」之前，
             # 避免红/蓝不足弹窗被回主界面的 Esc/右键误关；任务正常完成后（未急停）再查一次。
             self._poll_hpmp_all_windows(ctx, reason="任务开始前", force=True)

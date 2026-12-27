@@ -11,6 +11,8 @@
 
 对外入口：
   is_available()                     —— 依赖/模型是否就绪（preflight 用，便宜）
+  preload_async() / preload_det_async() —— 后台预热识别引擎 / 检测兜底引擎（任务开局调用，避免首次 OCR 卡点击）
+  preload_sync()                     —— 同步等识别引擎完成预热（关键循环开始前用）
   read_prices(scene_bgr, min_conf)   —— [(价格, 行中心y, 置信度), ...]
   read_text_boxes(scene_bgr, min_conf) —— [(原文, 置信度, 中心x, 中心y), ...]（通用中文短词）
   find_text_boxes(scene_bgr, keyword, min_conf, exact=True) —— 定位匹配关键词的文字框
@@ -25,6 +27,7 @@
 import importlib.util
 import os
 import re
+import threading
 import time
 import unicodedata
 
@@ -37,6 +40,14 @@ _engine = None
 _init_error = None
 _det_engine = None
 _det_init_error = None
+# 引擎初始化加锁：后台预热与主循环首次调用可能并发，避免重复加载模型；
+# 预热线程持锁直到模型就绪并跑完一次空图推理，主循环此时会等锁拿到已热引擎，不会并发调用同一模型。
+_engine_lock = threading.Lock()
+_det_engine_lock = threading.Lock()
+_preload_lock = threading.Lock()
+_preload_thread = None
+_det_preload_lock = threading.Lock()
+_det_preload_thread = None
 
 
 def is_available():
@@ -50,6 +61,16 @@ def is_available():
     return True
 
 
+def _build_engine():
+    """构造只加载识别模型的 RapidOCR 实例（可能抛异常，由调用方记录错误）。"""
+    from rapidocr import RapidOCR
+    return RapidOCR(params={
+        "Global.use_det": False,       # 行切分自己做，跳过检测模型
+        "Global.use_cls": False,       # 价格都是正向数字，跳过方向分类
+        "Global.log_level": "ERROR",   # 别把模型加载日志刷进用户日志面板
+    })
+
+
 def get_engine():
     """惰性构造只加载识别模型的 RapidOCR 单例；失败抛 RuntimeError（带原始异常信息）。"""
     global _engine, _init_error
@@ -57,17 +78,78 @@ def get_engine():
         return _engine
     if _init_error is not None:
         raise RuntimeError(_init_error)
-    try:
-        from rapidocr import RapidOCR
-        _engine = RapidOCR(params={
-            "Global.use_det": False,       # 行切分自己做，跳过检测模型
-            "Global.use_cls": False,       # 价格都是正向数字，跳过方向分类
-            "Global.log_level": "ERROR",   # 别把模型加载日志刷进用户日志面板
-        })
-    except Exception as e:
-        _init_error = f"OCR 引擎初始化失败（请确认已安装 rapidocr）：{e}"
-        raise RuntimeError(_init_error) from e
-    return _engine
+    with _engine_lock:
+        if _engine is not None:
+            return _engine
+        if _init_error is not None:
+            raise RuntimeError(_init_error)
+        try:
+            _engine = _build_engine()
+        except Exception as e:
+            _init_error = f"OCR 引擎初始化失败（请确认已安装 rapidocr）：{e}"
+            raise RuntimeError(_init_error) from e
+        return _engine
+
+
+def preload_async():
+    """后台预热识别引擎（加载模型 + 跑一次空图推理），返回预热线程或 None。
+
+    首次 get_engine + 首次推理在冷启动时可能阻塞数秒；若等到副本内轮询第一帧
+    `_check_complete_by_ocr` 才同步触发，会卡住同一帧的「小闹钟」等点击。任务开局先调用本函数，
+    让模型在后台提前就绪；预热失败不抛异常，后续首次真正使用时会按原有错误路径报出。"""
+    global _preload_thread
+    if _engine is not None or _init_error is not None or not is_available():
+        return None
+    with _preload_lock:
+        if _preload_thread is not None and _preload_thread.is_alive():
+            return _preload_thread
+        if _engine is not None or _init_error is not None:
+            return None
+
+        def _warm():
+            global _engine, _init_error
+            if _engine is not None or _init_error is not None:
+                return
+            with _engine_lock:
+                if _engine is not None or _init_error is not None:
+                    return
+                try:
+                    eng = _build_engine()
+                    # 首帧推理还会做一次性的运行期初始化（实测可达 2s+），一并热身；
+                    # 预热完成前不写 _engine，保证主循环 get_engine 会等锁而不会拿到半热引擎并发调用。
+                    try:
+                        eng(np.zeros((32, 128, 3), dtype=np.uint8))
+                    except Exception:
+                        pass
+                    _engine = eng
+                except Exception as e:
+                    _init_error = f"OCR 引擎初始化失败（请确认已安装 rapidocr）：{e}"
+
+        t = threading.Thread(target=_warm, name="ocr-preload", daemon=True)
+        _preload_thread = t
+        t.start()
+        return t
+
+
+def preload_sync():
+    """同步等待识别引擎完成加载+首帧热身并返回引擎（失败抛 RuntimeError）。
+
+    用于「进入关键循环前必须确保 OCR 已就绪、否则首个节拍会被同步初始化卡住」的场景
+    （如抢非珍品开始轮询读价前）：若后台已预热过则立即返回。"""
+    t = preload_async()
+    if t is not None:
+        t.join()
+    return get_engine()
+
+
+def _build_det_engine():
+    """构造【完整检测+识别】RapidOCR 实例（可能抛异常，由调用方记录错误）。"""
+    from rapidocr import RapidOCR
+    return RapidOCR(params={
+        "Global.use_det": True,
+        "Global.use_cls": False,
+        "Global.log_level": "ERROR",
+    })
 
 
 def get_det_engine():
@@ -80,17 +162,54 @@ def get_det_engine():
         return _det_engine
     if _det_init_error is not None:
         raise RuntimeError(_det_init_error)
-    try:
-        from rapidocr import RapidOCR
-        _det_engine = RapidOCR(params={
-            "Global.use_det": True,
-            "Global.use_cls": False,
-            "Global.log_level": "ERROR",
-        })
-    except Exception as e:
-        _det_init_error = f"OCR 检测引擎初始化失败（请确认已安装 rapidocr）：{e}"
-        raise RuntimeError(_det_init_error) from e
-    return _det_engine
+    with _det_engine_lock:
+        if _det_engine is not None:
+            return _det_engine
+        if _det_init_error is not None:
+            raise RuntimeError(_det_init_error)
+        try:
+            _det_engine = _build_det_engine()
+        except Exception as e:
+            _det_init_error = f"OCR 检测引擎初始化失败（请确认已安装 rapidocr）：{e}"
+            raise RuntimeError(_det_init_error) from e
+        return _det_engine
+
+
+def preload_det_async():
+    """后台预热【检测+识别】引擎（加载模型 + 跑一次空图推理），返回预热线程或 None。
+
+    用于「整理背包」等模板兜底路径：避免真正需要整图 OCR 定位按钮时才冷启动、卡住当前点击。
+    与 preload_async 一样失败不抛异常，后续首次真正使用 get_det_engine 时按原错误路径报出。"""
+    global _det_preload_thread
+    if _det_engine is not None or _det_init_error is not None or not is_available():
+        return None
+    with _det_preload_lock:
+        if _det_preload_thread is not None and _det_preload_thread.is_alive():
+            return _det_preload_thread
+        if _det_engine is not None or _det_init_error is not None:
+            return None
+
+        def _warm_det():
+            global _det_engine, _det_init_error
+            if _det_engine is not None or _det_init_error is not None:
+                return
+            with _det_engine_lock:
+                if _det_engine is not None or _det_init_error is not None:
+                    return
+                try:
+                    eng = _build_det_engine()
+                    try:
+                        eng(np.zeros((120, 160, 3), dtype=np.uint8))
+                    except Exception:
+                        pass
+                    _det_engine = eng
+                except Exception as e:
+                    _det_init_error = f"OCR 检测引擎初始化失败（请确认已安装 rapidocr）：{e}"
+
+        t = threading.Thread(target=_warm_det, name="ocr-det-preload", daemon=True)
+        _det_preload_thread = t
+        t.start()
+        return t
 
 
 def _binarize(gray):

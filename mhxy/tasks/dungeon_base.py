@@ -340,6 +340,9 @@ class DungeonBaseTask(TuoyingFlow, Task):
     # ==================================================================
     def _run_dungeon(self, ctx, assignments, loop, regions, threshold):
         self._focus(ctx)
+        # 开局就在后台预热 OCR 引擎：副本内轮询第一帧要先识别任务栏「完成」，
+        # 冷启动加载模型+首帧推理可达数秒，提前热身避免进本后卡住同帧「小闹钟」点击。
+        ocr_mod.preload_async()
         npc_to = loop.get("npc_dialog_sec", 60)
         step_to = loop.get("step_timeout_sec", 30)
 

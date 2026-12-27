@@ -124,6 +124,13 @@ class SnipeNonpremiumTask(Task):
                     "请在项目目录执行 pip install -r requirements.txt。", level="error")
             return
         ctx.log("OCR 引擎首次加载模型约需 1~2 秒，请稍候…", level="info")
+        # 抢非珍品要连续刷新读价：必须在开始轮询前等 OCR 就绪（任务开局已在后台预热，
+        # 这里只等剩余时间），不能等第一轮刷新后才在 read_prices 里同步冷启动卡住读价节奏。
+        try:
+            ocr_mod.preload_sync()
+        except RuntimeError as e:
+            ctx.log(str(e), level="error")
+            return
 
         if not self._is_admin():
             ctx.log("⚠ 当前非管理员权限：游戏窗口在前台时鼠标可能无法移动/点击（UIPI 拦截），"

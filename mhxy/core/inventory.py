@@ -150,6 +150,9 @@ class InventoryOrganizer:
         if not self._item_tpls:
             ctx.log("整理背包：没有可整理的物品（请先在「管理物品」框选添加），跳过。", level="warn")
             return 0, "no_items"
+        # 模板未标定/未命中时按钮定位走整图 det+rec OCR 兜底；开局先后台预热该引擎，
+        # 免得整理到一半首次落兜底时同步加载模型卡住点击。
+        ocr.preload_det_async()
         if not ctx.send_hotkey("open_bag"):
             ctx.log("整理背包：打不开背包（open_bag 未配置），跳过。", level="error")
             return 0, "no_hotkey"
