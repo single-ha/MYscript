@@ -23,8 +23,8 @@ _SNIPER_TASK = "sniper"
 
 
 # 账号库 / 队长ID 库是「本机私有标定」，不随配置包导出、导入也不覆盖（user 2026-12-09 拍板）：
-#   · 账号库：templates/tm_login_account{slot}.png + tm_login_account_pick.png
-#             templates/tm_login_char{slot}.png    + tm_login_char_pick.png
+#   · 账号库：templates/tm_login_account{slot}.png      + tm_login_account_pick.png
+#             templates/tm_login_char{slot}_{char}.png  + tm_login_char_pick.png
 #   · 队长ID 库：templates/tm_leader_id.png + tm_leader_id_slot0..3.png
 # 这些图与使用者本机的账号/角色/队长一一对应，换机或分享配置包时没有意义，还会泄露截图。
 _LOCAL_LIB_TPL_PREFIXES = ("tm_login_account", "tm_login_char", "tm_leader_id")
@@ -44,7 +44,8 @@ def _strip_local_lib_meta(cfg):
     login = tasks.get("login")
     if isinstance(login, dict):
         login["account_library"] = []
-        login["accounts"] = []
+        login["login_targets"] = []
+        login.pop("accounts", None)
     teaming = tasks.get("teaming")
     if isinstance(teaming, dict):
         teaming["leader_id_history"] = []
@@ -63,9 +64,10 @@ def _keep_local_lib_meta(old_cfg, new_cfg):
     old_login = old_tasks.get("login") or {}
     new_login = new_tasks.get("login")
     if isinstance(new_login, dict):
-        for k in ("account_library", "accounts"):
+        for k in ("account_library", "login_targets"):
             if k in old_login:
                 new_login[k] = old_login[k]
+        new_login.pop("accounts", None)
     old_team = old_tasks.get("teaming") or {}
     new_team = new_tasks.get("teaming")
     if isinstance(new_team, dict):
@@ -83,7 +85,7 @@ def _keep_local_lib_meta(old_cfg, new_cfg):
 #   · 各任务的附加标定清单：抢关注候选/监控清单、整理背包道具模板、登录账号库与队列、队长ID 库
 _TASK_CALIB_DICT_KEYS = ("regions", "templates")
 _TASK_CALIB_OTHER_KEYS = ("candidates", "watchlist", "items",
-                          "account_library", "accounts",
+                          "account_library", "login_targets",
                           "leader_id_history", "leader_id_active")
 
 

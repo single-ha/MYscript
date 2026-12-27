@@ -98,9 +98,10 @@ class ConfigPage(ctk.CTkFrame):
         row = 0
 
         # 登录游戏区（自己起客户端，不在日常任务链里，故单列一区放最上面）
-        row = self._section(scroll, row, "login", "🚀 登录游戏 · 逐号启动客户端",
-                             "标定客户端路径与切号按钮；账号本身在「账号库」里标定（最多 10 个），"
-                             "并挑最多 5 个去登录（按挑的先后依次登录）——账号库在「日常」页顶部登录区。")
+        row = self._section(scroll, row, "login", "🚀 登录游戏 · 逐条启动客户端",
+                             "标定客户端路径与切号按钮；账号本身在「账号库」里标定（最多 10 个账号，"
+                             "每账号只标一张账号卡，其下可添加多个角色卡），并挑最多 5 条账号+角色目标"
+                             "去登录（按挑的先后依次登录，同一账号可选多个角色）——账号库在「日常」页顶部登录区。")
         c = LoginConfig(scroll, self.app)
         c.grid(row=row, column=0, sticky="ew", padx=2, pady=(0, 12))
         self._cards.append(c)

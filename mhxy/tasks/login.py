@@ -1,26 +1,27 @@
 # -*- coding: utf-8 -*-
 """
-登录游戏：按账号库里【已挑选的有序账号】逐号起一个客户端进程走完登录。
+登录游戏：按账号库里【已挑选的有序登录目标】逐条起一个客户端进程走完登录。
 
-流程（每个号各起一次客户端，user 2026-09-29 拍板；顺序 2026-10-09 按用户实测改版）：
+流程（每条目标各起一次客户端，user 2026-09-29 拍板；顺序 2026-10-09 按用户实测改版）：
     启动客户端 → 等它的窗口出现（按 hwnd 差集认「刚弹出来那个」，绝不碰已开好的号）
     → 先调整到基准尺寸 targets.base_size（模板/区域坐标按它标定，各号同尺寸才好点）
-    → 点「切换账号」（直连入口）→ 在账号列表区滚轮翻找该号的账号卡片模板并点它
+    → 点「切换账号」（直连入口）→ 在账号列表区滚轮翻找该账号的账号卡片模板并点它
     → 点「进入游戏」→ 点「更换角色」→ 等「已有角色」标签：1 秒（loop.switch_role_tab_wait_sec）
     内没出现就再点一次「更换角色」，最多 loop.switch_role_retry_max 次 → 在角色列表区滚轮
-    翻找该号的角色卡片并点它 → 该号立即结束，继续登录下一个号
+    翻找该目标的角色卡片并点它 → 该目标立即结束，继续登录下一条
     （user 2026-12-22：登录任务不再检测商城图标/确认主界面，也不额外等待）。
 
 与其它任务的三处刻意不同（别照抄到别的任务）：
   · ENSURE_MAIN_ON_START=False：启动时游戏还没开，基类那步「先带回主界面」只会空转/误关界面。
   · POPUP_GUARD_OFF=True：登录/切号这些界面本身就带关闭按钮，弹窗守卫会把界面当公告弹窗点掉。
-  · 账号【不在本任务的标定向导里】：账号库（每号两张图：账号卡片 + 角色卡片，最多 10 个账号、
-    可挑 5 个）由「日常」页登录区的「账号库」弹窗维护（core/account_history.py 存图与列表，
-    ui/account_gallery.py 画面），本任务只读「挑好的有序队列」+ 按账号名去取对应槽的两张图。
+  · 账号【不在本任务的标定向导里】：账号库（账号卡每账号只标一张，其下可加多个角色卡）由
+    「日常」页登录区的「账号库」弹窗维护（core/account_history.py 存图与列表，
+    ui/account_gallery.py 画面），从库里挑最多 5 条「账号+角色」目标进登录队列；
+    本任务只读该队列 + 按目标取账号卡和对应角色卡。
 
 preflight 不要求桌面上已有游戏窗口（号是本任务自己开的），但要求：客户端路径存在、四个流程模板
 （切换账号/进入游戏/更换角色/已有角色标签）与两个列表区域（账号列表区/角色列表区）已标、队列里
-每个账号的账号卡**和角色卡**图都真实存在。
+每条目标的账号卡**和对应角色卡**图都真实存在。
 """
 
 import os
@@ -42,7 +43,7 @@ _NS = "login"
 class LoginTask(Task):
     name = _NS
     title = "登录游戏"
-    description = "按所选账号顺序逐个启动客户端：切换账号→选号→进入游戏→更换角色→选角色→进主界面"
+    description = "按所选账号+角色目标顺序逐个启动客户端：切换账号→选账号→进入游戏→更换角色→选角色→进主界面"
     ENSURE_MAIN_ON_START = False    # 启动时游戏还没开，跳过基类「先带回主界面」
     POPUP_GUARD_OFF = True         # 登录/切号界面自带关闭钮，弹窗守卫会把界面点掉
 
@@ -68,11 +69,11 @@ class LoginTask(Task):
     }
 
     # ------------------------------------------------------------------
-    # 登录队列（账号库里挑好的、有序的槽位号）
+    # 登录队列（账号库里挑好的、有序的「账号+角色」目标）
     # ------------------------------------------------------------------
     @staticmethod
-    def selected_slots(cfg):
-        """登录队列 = 有序账号槽位号（读账号库那一份，见 core/account_history.get_selection）。"""
+    def selected_targets(cfg):
+        """登录队列 = 有序登录目标 [{account, char}, ...]（见 core/account_history.get_selection）。"""
         return ah.get_selection(cfg)
 
     @staticmethod
@@ -88,17 +89,20 @@ class LoginTask(Task):
             problems.append("没设置客户端路径 —— 请到「任务配置」页「登录游戏」卡点「浏览」选客户端 exe")
         elif not os.path.isfile(client):
             problems.append(f"客户端路径不存在：{client} —— 请到「任务配置」页「登录游戏」卡重新选择")
-        slots = self.selected_slots(ctx.cfg)
-        if not slots:
-            problems.append("账号库里没挑要登录的号 —— 请在「日常」页顶部「登录游戏」区点「账号库」"
-                            f"，从库里挑最多 {LOGIN_MAX_ACCOUNTS} 个号（按挑选顺序依次登录）")
-        for s in slots:
-            if not ah.slot_exists(s):
-                problems.append(f"账号「{self.slot_name(ctx.cfg, s)}」的图已丢失（槽位 {s}）—— "
+        targets = self.selected_targets(ctx.cfg)
+        if not targets:
+            problems.append("账号库里没挑要登录的角色 —— 请在「日常」页顶部「登录游戏」区点「账号库」"
+                            f"，从库里挑最多 {LOGIN_MAX_ACCOUNTS} 条账号+角色目标（按挑选顺序依次登录）")
+        for t in targets:
+            a, c = t["account"], t["char"]
+            acc_name = self.slot_name(ctx.cfg, a)
+            label = ah.target_label(ctx.cfg, t)
+            if not ah.slot_exists(a):
+                problems.append(f"账号「{acc_name}」的账号卡图已丢失（槽位 {a}）—— "
                                 "请到账号库里重新标定它")
-            if not ah.char_slot_exists(s):
-                problems.append(f"账号「{self.slot_name(ctx.cfg, s)}」的角色卡图未标定（槽位 {s}）—— "
-                                "登录流程最后要「选择角色」，请到账号库里点它的「标角色」框选角色卡")
+            if not ah.char_slot_exists(a, c):
+                problems.append(f"角色「{label}」的角色卡图未标定 —— "
+                                "登录流程最后要「选择角色」，请到账号库里点该角色的「重标」框选角色卡")
         regions = tc.get("regions") or {}
         if not regions.get(LOGIN_REQUIRED_REGION):
             problems.append("区域『账号列表区域』未标定 —— 请到「任务配置」页「登录游戏」卡点「标定」框选")
@@ -117,55 +121,63 @@ class LoginTask(Task):
         loop = tc.get("loop") or {}
         client = (tc.get("client_path") or "").strip()
         args = [a for a in str(tc.get("client_args") or "").split() if a]
-        slots = self.selected_slots(ctx.cfg)
-        names = {s: self.slot_name(ctx.cfg, s) for s in slots}
+        targets = self.selected_targets(ctx.cfg)
+        labels = {(t["account"], t["char"]): ah.target_label(ctx.cfg, t) for t in targets}
         threshold = match_threshold(ctx.cfg)   # 全局唯一识别阈值（默认 0.9）
         templates = tc.get("templates") or {}
         flags = {k: (vision.load_template(templates.get(k)) if templates.get(k) else None)
                  for k in LOGIN_FLOW_TPL_KEYS}
-        acc_flags = {s: vision.load_template(ah.slot_rel(s)) for s in slots}
-        char_flags = {s: vision.load_template(ah.char_slot_rel(s)) for s in slots}
+        acc_flags, char_flags = {}, {}
+        for t in targets:
+            a, c = t["account"], t["char"]
+            if a not in acc_flags:
+                acc_flags[a] = vision.load_template(ah.slot_rel(a))
+            char_flags[(a, c)] = vision.load_template(ah.char_slot_rel(a, c))
         list_region = (tc.get("regions") or {}).get(LOGIN_REQUIRED_REGION)
         char_region = (tc.get("regions") or {}).get(LOGIN_CHAR_REGION)
 
         if args:
             ctx.log(f"启动参数：{' '.join(args)}")
-        ctx.log("开始登录：%d 个号（%s）" % (len(slots), " → ".join(names[s] for s in slots)),
-                level="hit")
+        ctx.log("开始登录：%d 个角色（%s）" % (
+            len(targets), " → ".join(labels[(t["account"], t["char"])] for t in targets)),
+            level="hit")
 
         done, failed = [], []
-        for i, slot in enumerate(slots):
+        for i, t in enumerate(targets):
             if ctx.should_stop():
                 break
+            a, c = t["account"], t["char"]
+            name = labels[(a, c)]
             try:
-                ok = self._login_one(ctx, slot, i, names[slot], client, args, loop, threshold,
-                                     flags, acc_flags.get(slot), char_flags.get(slot),
+                ok = self._login_one(ctx, a, c, i, name, client, args, loop, threshold,
+                                     flags, acc_flags.get(a), char_flags.get((a, c)),
                                      list_region, char_region)
             except Exception as e:
-                ctx.log(f"{names[slot]} 登录异常，跳过该号（其余号继续）：{e}", level="error")
+                ctx.log(f"{name} 登录异常，跳过该角色（其余角色继续）：{e}", level="error")
                 ok = False
-            (done if ok else failed).append(slot)
+            (done if ok else failed).append((a, c))
 
         ctx.log("★ 登录结束：成功 %d 个%s。" % (
-            len(done), ("（%s）" % "、".join(names[s] for s in done)) if done else ""), level="hit")
+            len(done), ("（%s）" % "、".join(labels[k] for k in done)) if done else ""), level="hit")
         if failed:
-            ctx.log("未完成 %d 个（%s）：见上面各号的原因。" % (
-                len(failed), "、".join(names[s] for s in failed)), level="warn")
+            ctx.log("未完成 %d 个（%s）：见上面各自的原因。" % (
+                len(failed), "、".join(labels[k] for k in failed)), level="warn")
         if len(done) > 1 and not ((ctx.cfg.get("targets") or {}).get("multi")):
             ctx.log("提示：当前是单开模式，只会用第一个窗口；多个号要一起跑请点左下角连接状态按钮（「未检测到目标窗口」）选多开"
                     "（多开勾选留空=自动跟踪全部窗口，新开的号会自动纳入）。", level="warn")
 
     # ------------------------------------------------------------------
-    # 单号流程
+    # 单目标流程
     # ------------------------------------------------------------------
-    def _login_one(self, ctx, slot, arr_index, name, client, args, loop, threshold, flags,
+    def _login_one(self, ctx, slot, char_id, arr_index, name, client, args, loop, threshold, flags,
                    acc_tpl, char_tpl, list_region, char_region):
-        """起一个客户端、走完切号登录、进游戏。成功 True / 失败 False。
+        """起一个客户端、按「账号+角色」目标走完切号登录、进游戏。成功 True / 失败 False。
 
         流程（2026-10-09 用户实测改版）：窗口出现 → 先调基准尺寸并按 2×2 网格落座
         （targets.base_size；位置按登录队列序号 arr_index，第1个上左/第2个上右…第5个居中）
-        → 切换账号 → 在账号列表区翻账号卡并点 → 进入游戏 → 更换角色（1 秒没见「已有角色」
-        标签就再点一次，见 _role_tab_step）→ 在角色列表区翻角色卡并点。"""
+        → 切换账号 → 在账号列表区翻账号卡并点（同一账号多角色共用这张卡）
+        → 进入游戏 → 更换角色（1 秒没见「已有角色」标签就再点一次，见 _role_tab_step）
+        → 在角色列表区翻该目标的角色卡并点。"""
         ctx.log(f"{name}：启动客户端…", level="hit")
         before = win_mod.snapshot_windows()
         try:
@@ -243,7 +255,7 @@ class LoginTask(Task):
             return False
         if not self._pick_account(wctx, name, acc_tpl, threshold, loop, list_region):
             wctx.log(f"账号列表里翻完整段也没认出 {name} 的账号卡片（该账号的图错了/卡片样子变了），"
-                     "该号跳过。", level="warn")
+                     "该角色跳过。", level="warn")
             return False
         # 选完账号后「进入游戏」在选区/服列表之后，等得比前面几步久一点
         if not _step("enter_game", extra=True):
@@ -255,8 +267,8 @@ class LoginTask(Task):
             return False
         if not self._pick_in_list(wctx, name, char_tpl, threshold, loop, char_region,
                                   "角色列表", "角色卡",
-                                  "角色卡图没标或样式变了（到账号库点该号的「标角色」重框）"):
-            wctx.log(f"「已有角色」列表里没找到 {name} 的角色卡，该号跳过。", level="warn")
+                                  "角色卡图没标或样式变了（到账号库点该角色的「重标」重框）"):
+            wctx.log(f"「已有角色」列表里没找到 {name} 的角色卡，该角色跳过。", level="warn")
             return False
         # 点完角色卡即结束本号，不再确认主界面/商城图标，也不额外等待；直接登录下一个号。
         return not ctx.should_stop()

@@ -115,21 +115,23 @@ class StartPage(ctk.CTkFrame):
 
     def _refresh_login(self):
         lib = ah.get_library(self.app.cfg)
-        names = ah.get_names(self.app.cfg)
         queue = ah.get_selection(self.app.cfg)
 
-        self.login_order.set_items([(i + 1, names.get(s, "槽%d" % (s + 1)), ah.slot_rel(s))
-                                    for i, s in enumerate(queue)])
+        self.login_order.set_items([(i + 1, ah.target_label(self.app.cfg, t),
+                                     ah.char_slot_rel(t["account"], t["char"]))
+                                    for i, t in enumerate(queue)])
 
         if not lib:
             badge, color = "账号库空", T.TEXT_DIM
         elif not queue:
             badge, color = "账号库 %d/%d　未挑" % (len(lib), ah.MAX_SLOTS), T.TEXT_DIM
         else:
-            miss = sum(1 for s in queue if not ah.char_slot_exists(s))
+            miss = sum(1 for t in queue
+                       if not (ah.slot_exists(t["account"])
+                               and ah.char_slot_exists(t["account"], t["char"])))
             badge, color = "已选 %d/%d" % (len(queue), LOGIN_MAX_ACCOUNTS), T.ACCENT
             if miss:
-                badge, color = "已选 %d/%d · 角色卡缺 %d" % (len(queue), LOGIN_MAX_ACCOUNTS, miss), T.WARN
+                badge, color = "已选 %d/%d · 卡片缺 %d" % (len(queue), LOGIN_MAX_ACCOUNTS, miss), T.WARN
         self.lbl_login_badge.configure(text=badge, text_color=color)
         self._sync_login_btn()
 
@@ -204,23 +206,27 @@ class StartPage(ctk.CTkFrame):
         tpl_done = sum(1 for k in LOGIN_FLOW_TPL_KEYS if templates.get(k))
         lib = ah.get_library(self.app.cfg)
         sel = ah.get_selection(self.app.cfg)
-        char_done = sum(1 for s in sel if ah.char_slot_exists(s))
+        card_done = sum(1 for t in sel
+                        if ah.slot_exists(t["account"])
+                        and ah.char_slot_exists(t["account"], t["char"]))
         ready = (path_ok and reg_ok and tpl_done == len(LOGIN_FLOW_TPL_KEYS)
-                 and bool(lib) and bool(sel) and char_done == len(sel))
+                 and bool(lib) and bool(sel) and card_done == len(sel))
         seg = [path_txt, f"账号列表区域 {'✓' if regions.get(LOGIN_REQUIRED_REGION) else '未标'}",
                f"角色列表区域 {'✓' if regions.get(LOGIN_CHAR_REGION) else '未标'}",
                f"必要模板 {tpl_done}/{len(LOGIN_FLOW_TPL_KEYS)}",
                f"账号库 {len(lib)}/{ah.MAX_SLOTS} 个",
-               f"已挑 {len(sel)}/{LOGIN_MAX_ACCOUNTS} 个号",
-               f"角色卡 {char_done}/{len(sel)} 个"]
+               f"已挑 {len(sel)}/{LOGIN_MAX_ACCOUNTS} 个角色",
+               f"卡片 {card_done}/{len(sel)} 个"]
         text = "　".join(seg) + ("　✓ 可运行（点「开始登录」运行）" if ready
                                   else "　（还需设置/标定）")
         if 0 < len(lib) < ah.MAX_SLOTS and not sel:
-            text += f"；账号不必全标，已标 {len(lib)} 个就能挑 {len(lib)} 个"
-        elif char_done < len(sel):
-            missing = "、".join(ah.get_names(self.app.cfg).get(s, "槽%d" % (s + 1))
-                                for s in sel if not ah.char_slot_exists(s))
-            text += f"；「{missing}」还没标角色卡——去账号库点它们的「标角色」"
+            text += f"；账号不必全标，已标 {len(lib)} 个就能挑它的角色"
+        elif card_done < len(sel):
+            missing = "、".join(ah.target_label(self.app.cfg, t)
+                                for t in sel
+                                if not (ah.slot_exists(t["account"])
+                                        and ah.char_slot_exists(t["account"], t["char"])))
+            text += f"；「{missing}」账号卡或角色卡缺失/未标——去账号库补标"
         return ready, text, (T.SUCCESS if ready else T.WARN)
 
     def refresh(self):

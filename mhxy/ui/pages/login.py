@@ -39,10 +39,11 @@ class LoginConfig(ctk.CTkFrame):
         btns.grid(row=0, column=1, sticky="e")
         # 说明文字单独占一整行、跨两列（columnspan=2）：与标题/按钮同一行时，3 个按钮会把文字列
         # 挤到只剩几十像素、说明被压成左边一条细柱（bind_wraplength 越换越窄）。同约束 8。
-        sub = ctk.CTkLabel(head, text="逐号启动客户端：切换账号→翻找账号卡并点→进入游戏→更换角色→"
-                                     "选「已有角色」角色卡→进主界面；账号卡片+角色卡片都在「账号库」里标定与"
-                                     "挑选（最多 %d 个，挑 %d 个去登录）。"
-                                     % (ah.MAX_SLOTS, LOGIN_MAX_ACCOUNTS),
+        sub = ctk.CTkLabel(head, text="逐条启动客户端：切换账号→翻找账号卡并点→进入游戏→更换角色→"
+                                     "选「已有角色」角色卡→进主界面；账号库每账号只标一张账号卡、"
+                                     "其下可添加多个角色卡，挑最多 %d 条「账号+角色」目标去登录"
+                                     "（账号库最多 %d 个账号，同一账号可选多个角色）。"
+                                     % (LOGIN_MAX_ACCOUNTS, ah.MAX_SLOTS),
                          font=self.fonts["small"], text_color=T.TEXT_DIM, justify="left")
         sub.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         bind_wraplength(sub)
@@ -79,8 +80,8 @@ class LoginConfig(ctk.CTkFrame):
             "等「用户/切换账号/选择账号/登录」这些按钮出现的单步超时，超了当前号跳过、其余号继续。")
         self.var_cold = self._num_row(
             card, 7, "首个号冷启动等待（秒）", "first_client_ready_sec", 180,
-            "第 1 个号第一次开客户端时，游戏常要先「获取更新信息→解压并打包动态资源→重载资源」，"
-            "登录界面可能几十秒后才出来。这个预算只作用于第 1 个号的「切换账号」等待，其余号仍用单步等待。")
+            "第 1 条登录目标第一次开客户端时，游戏常要先「获取更新信息→解压并打包动态资源→重载资源」，"
+            "登录界面可能几十秒后才出来。这个预算只作用于第 1 条登录目标的「切换账号」等待，其余目标仍用单步等待。")
         ctk.CTkFrame(card, fg_color="transparent", height=14).grid(row=8, column=0, sticky="ew")
 
         self.refresh()
@@ -92,7 +93,7 @@ class LoginConfig(ctk.CTkFrame):
         f.grid_columnconfigure(0, weight=1)
         lbl = ctk.CTkLabel(f, text="客户端路径", font=self.fonts["body"], text_color=T.TEXT)
         lbl.grid(row=0, column=0, sticky="w")
-        Tooltip(lbl, "游戏客户端的可执行文件（.exe）。登录任务用它逐个启动每个号的客户端。", self.fonts)
+        Tooltip(lbl, "游戏客户端的可执行文件（.exe）。登录任务用它按登录队列逐条启动客户端。", self.fonts)
         self.var_path = ctk.StringVar(value="")
         ent = ctk.CTkEntry(f, textvariable=self.var_path, font=self.fonts["body"], height=32,
                            fg_color=T.SURFACE_2, border_color=T.BORDER, justify="left")
@@ -161,25 +162,29 @@ class LoginConfig(ctk.CTkFrame):
         tpl_done = sum(1 for k in LOGIN_FLOW_TPL_KEYS if templates.get(k))
         lib = ah.get_library(self.app.cfg)
         sel = ah.get_selection(self.app.cfg)
-        char_done = sum(1 for s in sel if ah.char_slot_exists(s))
+        card_done = sum(1 for t in sel
+                        if ah.slot_exists(t["account"])
+                        and ah.char_slot_exists(t["account"], t["char"]))
         ready = (path_ok and reg_ok and tpl_done == len(LOGIN_FLOW_TPL_KEYS)
-                 and bool(lib) and bool(sel) and char_done == len(sel))
+                 and bool(lib) and bool(sel) and card_done == len(sel))
         seg = [path_txt, f"账号列表区域 {'✓' if regions.get(LOGIN_REQUIRED_REGION) else '未标'}",
                f"角色列表区域 {'✓' if regions.get(LOGIN_CHAR_REGION) else '未标'}",
                f"必要模板 {tpl_done}/{len(LOGIN_FLOW_TPL_KEYS)}",
                f"账号库 {len(lib)}/{ah.MAX_SLOTS} 个",
-               f"已挑 {len(sel)}/{LOGIN_MAX_ACCOUNTS} 个号",
-               f"角色卡 {char_done}/{len(sel)} 个"]
+               f"已挑 {len(sel)}/{LOGIN_MAX_ACCOUNTS} 个角色",
+               f"卡片 {card_done}/{len(sel)} 个"]
         text = "　".join(seg) + ("　✓ 可运行（在「日常」页顶部登录区点开始）" if ready
                                  else "　（还需设置/标定）")
         if not sel:
-            text += "；挑好号后记得每号各标一张「角色卡」（登录流程最后一步选角色要用）"
-        elif char_done < len(sel):
-            missing = "、".join(ah.get_names(self.app.cfg).get(s, "槽%d" % (s + 1))
-                                for s in sel if not ah.char_slot_exists(s))
-            text += f"；以下号还没标角色卡：「{missing}」—— 去账号库点它们的「标角色」"
+            text += "；挑好角色后确认其账号卡和角色卡已标定（登录流程选账号→选角色两步都要用）"
+        elif card_done < len(sel):
+            missing = "、".join(ah.target_label(self.app.cfg, t)
+                                for t in sel
+                                if not (ah.slot_exists(t["account"])
+                                        and ah.char_slot_exists(t["account"], t["char"])))
+            text += f"；以下角色卡片缺失或未标：「{missing}」—— 去账号库补标"
         elif 0 < len(lib) < ah.MAX_SLOTS:
-            text += f"；账号不必全标，已标 {len(lib)} 个就能挑 {len(lib)} 个"
+            text += f"；账号不必全标，已标 {len(lib)} 个就能挑它的角色"
         return ready, text, (T.SUCCESS if ready else T.WARN)
 
     # ---- 参数保存（改动即保存）----

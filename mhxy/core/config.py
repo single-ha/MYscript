@@ -322,20 +322,24 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
 def _mk_login():
     """登录游戏（tasks.login）的默认配置块。
 
-    流程（每个号各起一个客户端进程，user 2026-09-29 拍板「每个号单独启动一次客户端」；
+    流程（每条登录目标各起一个客户端进程，user 2026-09-29 拍板「每个号单独启动一次客户端」；
 流程顺序 2026-10-09 按用户实测改版）：
       启动客户端 → 等它的窗口出现（按 hwnd 差集认「刚弹出来那个」，不碰已开好的号）
-      → 点「切换账号」（直连入口，不再经「用户」菜单）→ 在账号列表区滚动查找该号账号卡片并点它
+      → 点「切换账号」（直连入口，不再经「用户」菜单）→ 在账号列表区滚动查找账号卡片并点它
       → 点「进入游戏」→ 点「更换角色」→ 1 秒内没见到「已有角色」标签就再点一次「更换角色」
-      （最多 loop.switch_role_retry_max 次）→ 在角色列表区滚动查找该号角色卡片并点它 → 等进游戏完成。
-    账号本身不在这逐项标定：账号卡片 + **角色卡片**都归账号库（core/account_history.py，每号两张图、
-    最多 LOGIN_ACCOUNT_SLOTS 个账号）由「日常」页登录区的「账号库」弹窗维护；从库里挑最多
-    LOGIN_MAX_ACCOUNTS 个存进 accounts（有序=挑的先后=登录先后）。"""
+      （最多 loop.switch_role_retry_max 次）→ 在角色列表区滚动查找该角色的角色卡片并点它 → 等进游戏完成。
+    账号本身不在这逐项标定：账号卡片只标一次，账号下可添加多个角色卡片，都归账号库
+    （core/account_history.py，最多 LOGIN_ACCOUNT_SLOTS 个账号）由「日常」页登录区的「账号库」弹窗维护；
+    从库里挑最多 LOGIN_MAX_ACCOUNTS 条「账号+角色」登录目标存进 login_targets
+    （有序=挑的先后=登录先后，同一账号可挑多个角色）。"""
     return {
         "client_path": "",          # 客户端 exe 路径（任务配置页「浏览」选；不存在则 preflight 拒跑）
         "client_args": "",          # 启动参数（可选，空=不带参数；按空格切分）
-        "account_library": [],      # 账号库 [{slot, name}, ...]（由账号库弹窗写，slot 0~LOGIN_ACCOUNT_SLOTS-1）
-        "accounts": [],             # 登录队列 = 有序账号槽位号（最多 LOGIN_MAX_ACCOUNTS 个；由账号库弹窗写）
+        # 账号库 [{slot, name, characters: [{id, name}, ...]}, ...]
+        # （由账号库弹窗写，slot 0~LOGIN_ACCOUNT_SLOTS-1；每个账号只标一张账号卡）
+        "account_library": [],
+        # 登录队列 = 有序登录目标 [{account, char}, ...]（最多 LOGIN_MAX_ACCOUNTS 条；由账号库弹窗写）
+        "login_targets": [],
         "loop": {
             "match_threshold": 0.9,        # 模板匹配阈值（账号卡/流程模板共用）
             "client_launch_timeout_sec": 180,  # 启动客户端后等它的窗口出现的超时
@@ -435,12 +439,14 @@ SINGLE_TASK_ORDER = ["treasure_map", "secret_realm", "appreciation", "sanjie",
 #   只能在「日常」页顶部自己的「登录游戏」区单独触发，不能进整条龙的 steps。
 
 # ---- 登录游戏（tasks.login）的账号约定 ----
-# 账号【不在这逐项标定】：账号库（最多 LOGIN_ACCOUNT_SLOTS 个账号卡片/头像图）由
-# 「日常」页登录区的「账号库」弹窗标定+挑选（core/account_history.py 存物理槽与列表，
-# UI 薄壳 ui/account_gallery.py）；从这些账号里最多挑 LOGIN_MAX_ACCOUNTS 个进登录队列。
-# 任务里「选号」就是拿该账号的图在「选择账号」列表区滚轮翻找并点它。
+# 账号【不在这逐项标定】：账号库（最多 LOGIN_ACCOUNT_SLOTS 个账号，每个账号只标一张账号卡、
+# 其下可标多个角色卡）由「日常」页登录区的「账号库」弹窗标定+挑选（core/account_history.py
+# 存物理槽与列表，UI 薄壳 ui/account_gallery.py）；从库里最多挑 LOGIN_MAX_ACCOUNTS 条
+# 「账号+角色」目标进登录队列（同一账号可挑多个角色）。
+# 任务里「选账号」拿账号卡在「选择账号」列表区滚轮翻找并点它，再进角色列表点该角色卡。
 LOGIN_ACCOUNT_SLOTS = 10      # 账号库容量（最多标定几个账号）
-LOGIN_MAX_ACCOUNTS = 5        # 登录队列上限（最多挑几个去登录）
+LOGIN_CHARS_PER_ACCOUNT = 10  # 每个账号最多添加几个角色
+LOGIN_MAX_ACCOUNTS = 5        # 登录队列上限（最多挑几条账号+角色登录目标）
 # 登录流程必标模板（仍走普通标定向导；它们与账号库无关）
 LOGIN_FLOW_TPL_KEYS = ("switch_account", "enter_game", "switch_role", "existing_role_tab")
 LOGIN_FLOW_TPL_LABELS = {"switch_account": "「切换账号」", "enter_game": "「进入游戏」",
@@ -1267,6 +1273,8 @@ def load_config():
         save_config(cfg)
     if _migrate_login_account_slots(cfg):
         save_config(cfg)
+    if _migrate_login_accounts_to_characters(cfg):
+        save_config(cfg)
     if _migrate_dungeon_ready(cfg):
         save_config(cfg)
     if _migrate_dungeon_ocr_complete(cfg):
@@ -1693,7 +1701,7 @@ def _migrate_drop_target_hwnds(cfg):
 
 def _migrate_login_account_slots(cfg):
     """一次性迁移（2026-09-29 账号库取代逐项标定）：旧版把账号图当 tasks.login.templates.account_1..10
-    逐项标定，现已改为「账号库」弹窗标定 + account_library/accounts 两个列表，故把旧键清掉。
+    逐项标定，现已改为「账号库」弹窗标定 + account_library/login_targets 两个列表，故把旧键清掉。
     图本身（templates/tm_account_N.png）也一并搬进新物理槽 templates/tm_login_account{N-1}.png，
     这样万一旧版标过也不必重标；没有对应图的键就是没标过的，直接丢。"""
     login = ((cfg.get("tasks") or {}).get("login") or {})
@@ -1720,6 +1728,113 @@ def _migrate_login_account_slots(cfg):
     elif changed:
         login.pop("templates", None)
     return changed
+
+
+def _migrate_login_accounts_to_characters(cfg):
+    """一次性迁移（2026-12-27 账号下多角色）：旧版每个账号槽位只绑一张角色卡
+    templates/tm_login_char{slot}.png，同一账号多角色只能重复建多个账号槽位。
+
+    改为：account_library 每项增加 characters=[{id, name}, ...]（账号卡仍只标一次）；
+    旧角色图迁为该账号的角色 0（templates/tm_login_char{slot}_0.png）；
+    旧登录队列 accounts=[slot, ...] 转为 login_targets=[{account: slot, char: 0}, ...]。
+    返回是否改动（改动由 load_config 存盘）。"""
+    login = ((cfg.get("tasks") or {}).get("login") or {})
+    if not isinstance(login, dict):
+        return False
+    changed = False
+
+    lib = login.get("account_library")
+    if not isinstance(lib, list):
+        lib = []
+        login["account_library"] = lib
+        changed = True
+    for it in lib:
+        if not isinstance(it, dict):
+            continue
+        try:
+            slot = int(it.get("slot"))
+        except (TypeError, ValueError):
+            continue
+        chars = it.get("characters")
+        if not isinstance(chars, list):
+            chars = []
+            it["characters"] = chars
+            changed = True
+        legacy = PROJECT_ROOT / ("templates/tm_login_char%d.png" % slot)
+        if not legacy.exists():
+            continue
+        dst = PROJECT_ROOT / ("templates/tm_login_char%d_0.png" % slot)
+        try:
+            if not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(legacy), str(dst))
+            if dst.exists():
+                has0 = any(isinstance(c, dict) and _safe_int(c.get("id")) == 0 for c in chars)
+                if not has0:
+                    chars.append({"id": 0, "name": "角色1"})
+                    changed = True
+                try:
+                    legacy.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    if "accounts" in login:
+        old_accounts = login.pop("accounts")
+        changed = True
+        targets = login.get("login_targets")
+        if not isinstance(targets, list):
+            targets = []
+            login["login_targets"] = targets
+        seen = set()
+        for t in targets:
+            if isinstance(t, dict):
+                try:
+                    seen.add((int(t.get("account")), int(t.get("char"))))
+                except (TypeError, ValueError):
+                    pass
+        chars_by_slot = {}
+        for it in lib:
+            if not isinstance(it, dict):
+                continue
+            try:
+                slot = int(it.get("slot"))
+            except (TypeError, ValueError):
+                continue
+            ids = set()
+            for c in (it.get("characters") or []):
+                if isinstance(c, dict):
+                    cid = _safe_int(c.get("id"))
+                    if cid is not None:
+                        ids.add(cid)
+            chars_by_slot[slot] = ids
+        for v in (old_accounts or []):
+            slot = _safe_int(v)
+            if slot is None or slot not in chars_by_slot:
+                continue
+            # 旧队列只可能是该账号当时的唯一角色卡：migrate 成 char 0；
+            # 若旧角色图本来就没标（没有 id 0），不保留悬空目标。
+            if 0 not in chars_by_slot[slot]:
+                continue
+            key = (slot, 0)
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append({"account": slot, "char": 0})
+            if len(targets) >= LOGIN_MAX_ACCOUNTS:
+                break
+    if not isinstance(login.get("login_targets"), list):
+        login["login_targets"] = []
+        changed = True
+    return changed
+
+
+def _safe_int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _migrate_shared_clock(cfg):

@@ -526,11 +526,20 @@
             "account_library": [
                 {
                     "slot": 0,
-                    "name": "账号1"
+                    "name": "账号1",
+                    "characters": [
+                        {
+                            "id": 0,
+                            "name": "角色1"
+                        }
+                    ]
                 }
             ],
-            "accounts": [
-                0
+            "login_targets": [
+                {
+                    "account": 0,
+                    "char": 0
+                }
             ],
             "loop": {
                 "first_client_ready_sec": 180

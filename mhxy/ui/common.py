@@ -407,6 +407,8 @@ class OrderThumbs(ctk.CTkFrame):
             return
         shown = list(items)[:self.max_cells]
         col = 0
+        name_max = 9                   # 「账号/角色」名较长，给到 9 个字；超长再截断加 tooltip
+        cell_min_w = max(self.thumb_h + 22, 92)
         for i, (idx, name, rel) in enumerate(shown):
             if i:
                 ctk.CTkLabel(row, text="→", font=self.fonts["small"], text_color=T.TEXT_DIM
@@ -429,10 +431,10 @@ class OrderThumbs(ctk.CTkFrame):
                 ph = ctk.CTkLabel(thumb_wrap, text="无图", font=self.fonts["small"], text_color=T.TEXT_DIM,
                                   width=self.thumb_h, height=self.thumb_h)
                 ph.grid(row=0, column=0)
-            lbl = ctk.CTkLabel(cell, text=f"{idx}. {_short(name, 6)}", font=self.fonts["small"],
-                               text_color=T.TEXT, width=self.thumb_h + 22)
+            lbl = ctk.CTkLabel(cell, text=f"{idx}. {_short(name, name_max)}", font=self.fonts["small"],
+                               text_color=T.TEXT, width=cell_min_w)
             lbl.grid(row=1, column=0, pady=(1, 0))
-            if len(str(name)) > 6:
+            if len(str(name)) > name_max:
                 # 名字过长就截断加省略号（不要换行：格子窄，换行会把整条缩略图条撑成好几行高）
                 try:
                     Tooltip(lbl, f"第 {idx} 个登录：{name}", self.fonts)
