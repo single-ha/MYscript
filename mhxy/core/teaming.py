@@ -35,7 +35,6 @@ from . import vision
 from . import rotation
 from . import scan
 from .config import CAPTURES_DIR, match_threshold
-from .input import TEAM_CLICK_DELAY
 
 
 # 组队标定 spec（单一真相源；calibrate_dialog 与 DungeonTask 都引用，避免漂移）
@@ -148,11 +147,7 @@ class TeamFormation:
             time.sleep(min(0.05, max(0.0, end - time.time())))
 
     def _click_after_hit(self, ctx, x, y):
-        """组队/找人：识别命中后停 0.3~0.6s 再点（短停顿——组队是连贯握手，长停顿会
-        拖垮多开节奏；user 拍板 2026-10-20）。可急停，急停后不再点。"""
-        if self.lead.should_stop():
-            return
-        self._sleep(random.uniform(*TEAM_CLICK_DELAY))
+        """组队/找人：识别命中后立即点击（已去掉点击前停顿）。可急停，急停后不再点。"""
         if self.lead.should_stop():
             return
         ctx.mouse.click(x, y)

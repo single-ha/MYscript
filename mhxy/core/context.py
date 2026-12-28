@@ -128,23 +128,23 @@ class TaskContext:
             return False, None
 
     def debug_click_snapshot(self, kind, x, y, scene=None, rect=None, note="", hits=None, tpl_wh=None):
-        """统一点击调试截图入口：单击/双击/右击都走这里，颜色与命名统一。"""
+        """统一点击调试截图入口：单击/双击/右击都走这里，颜色与命名统一。返回是否已存图。"""
         if not self._debug_on():
-            return
+            return False
         try:
             r = rect if rect is not None else self.window.rect()
             if r is None:
-                return
+                return False
             sc = scene if scene is not None else self.window.grab_screen(r)
             if sc is None:
-                return
+                return False
             local = None
             if x is not None and y is not None:
                 local = (int(x - r[0]), int(y - r[1]))
             fname = self._next_click_dbg_name(kind)
             tip = note or (f"click:{kind} screen=({int(x)},{int(y)}) local=({local[0]},{local[1]})"
                            if local is not None else f"click:{kind} (no-hit)")
-            self.debug_snapshot(
+            ok, _ = self.debug_snapshot(
                 f"click_{kind}",
                 scene=sc,
                 rect=r,
@@ -156,8 +156,9 @@ class TaskContext:
                 filename=fname,
                 defer_log=True,
             )
+            return bool(ok)
         except Exception:
-            pass
+            return False
 
     def _install_click_debug_hooks(self):
         """给鼠标 click/double_click/right_click 加统一调试截图钩子。"""

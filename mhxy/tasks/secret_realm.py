@@ -428,6 +428,14 @@ class SecretRealmTask(Task):
         if self._try_click(ctx, rec, regions, threshold, "sr_continue", "继续挑战", S_NAV, post_click_sleep=1.0):
             return
         if self._state_elapsed(rec) > loop.get("step_timeout_sec", 20):
+            # 打印这条超时判定日志时同步留一张运行截图（不受 debug_log 开关控制，存 captures/）。
+            try:
+                rect = ctx.window.rect()
+                scene = ctx.window.grab_screen(rect) if rect is not None else None
+                if scene is not None:
+                    self._save_capture(ctx, scene, "sr_continue_timeout")
+            except Exception:
+                pass
             ctx.log("等「继续挑战」超时 → 判定该号秘境已完成（今日次数用完/无后续关卡可战），"
                     "不再续跑，进入下个任务。", level="warn")
             rec["done"] = True
@@ -473,7 +481,6 @@ class SecretRealmTask(Task):
                            hits=None, tpl_wh=None, note=None):
         """点一次 (x,y)；调试开关开时记录点击前后光标位置，并只存一张点击诊断截图。
         关时行为与 ctx.mouse.click 完全一致、零额外开销。"""
-        self.pause_before_click(ctx)   # 识别命中后停 0.5~1.5s 再点（下面两个分支共用这一次）
         if not self._debug_on(ctx):
             ctx.mouse.click(x, y)
             return

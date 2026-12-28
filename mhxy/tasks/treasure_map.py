@@ -468,7 +468,6 @@ class TreasureMapTask(TuoyingFlow, Task):
             hit = (vision.match(scene, self.flags.get("treasure_item"), threshold)
                    if scene is not None else None)
             if hit is not None:
-                self.pause_before_click(ctx)   # 识别命中后停 0.5~1.5s 再双击
                 ctx.mouse.double_click(rect[0] + hit[0], rect[1] + hit[1])
                 ctx.log(f"双击使用藏宝图（{hit[2]:.3f}），自动传送挖宝。")
                 return (scan.ACCEPT, hit)

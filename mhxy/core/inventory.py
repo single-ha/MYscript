@@ -34,7 +34,6 @@ from . import vision
 from . import ocr
 from . import scan
 from .config import match_threshold, BACK_CLOSE_TPL_KEY, MARKET_UI_TPL_KEY
-from .input import CLICK_DELAY
 
 # 动作声明式步骤序列：每个动作 = 点开物品(open) → 逐步点序列按钮(steps) → 收尾(close)。
 #   open : 点物品方式 left/right/double；None=用 loop.open_item_click（缺省 right）。
@@ -355,20 +354,13 @@ class InventoryOrganizer:
         return True
 
     def _click_after_hit(self, x, y):
-        """识别到「需要点击的模板」后停 0.5~1.5s 再点（user 拍板 2026-10-20；可急停）。"""
-        if self.ctx.should_stop():
-            return
-        self._sleep(random.uniform(*CLICK_DELAY))
+        """识别到「需要点击的模板」后立即点击（已去掉点击前停顿；可急停）。"""
         if self.ctx.should_stop():
             return
         self.ctx.mouse.click(x, y)
 
     def _click(self, how, x, y):
-        """按 how(left/right/double) 拟人化点击屏幕坐标。"""
-        # 识别命中后的 0.5~1.5s 拟人化停顿统一在这里（user 拍板 2026-10-20）
-        if self.ctx.should_stop():
-            return
-        self._sleep(random.uniform(*CLICK_DELAY))
+        """按 how(left/right/double) 立即点击屏幕坐标（已去掉点击前停顿）。"""
         if self.ctx.should_stop():
             return
         if how == "right":

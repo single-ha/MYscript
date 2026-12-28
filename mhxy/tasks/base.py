@@ -29,7 +29,6 @@ from ..core.config import (CAPTURES_DIR, ACTIVITY_UI_TPL_KEY, DAILY_ACTIVITY_TAB
                           HPMP_POPUP_TPL_KEY, HPMP_SHOP_FLAG_TPL_KEY,
                           HP_POTION_TPL_KEY,
                           HPMP_POTION_TPL_KEYS, JOIN_BUTTON_TPL_KEY, match_threshold)
-from ..core.input import CLICK_DELAY
 
 _REGISTRY = {}
 
@@ -317,22 +316,49 @@ class Task:
         return max(0.05, base, base * (1 + random.uniform(-r, r)))
 
     # ------------------------------------------------------------------
-    # 「识别到要点击的模板 → 停顿 → 再点」（user 拍板 2026-10-20）
-    #   默认 0.5~1.5s，写死在 core/input.CLICK_DELAY；组队握手用 TEAM_CLICK_DELAY 短停顿。
-    #   秒装备(sniper) 不走这里（抢时机，不能等）。停顿期间急停/弹窗守卫照常生效。
+    # 识别到要点击的模板 → 立即点击（已去掉原先 0.5~1.5s 的点击前停顿）
     # ------------------------------------------------------------------
-    def pause_before_click(self, ctx, delay=None):
-        """识别到需要点击的模板后、点下去之前的拟人化停顿（默认 0.5~1.5s）。
-        走 _interruptible_sleep：急停生效、停顿期间顺带跑弹窗守卫。"""
-        self._interruptible_sleep(ctx, random.uniform(*(delay or CLICK_DELAY)))
+    def click_after_hit(self, ctx, x, y, mouse=None, speed=None, delay=None,
+                        scene=None, rect=None):
+        """识别命中后立即点击（已去掉点击前 0.5~1.5s 停顿；delay 仅保留兼容旧调用，不再生效）。
+        急停后不再发出点击；mouse 用来点别的窗口（如轮询队员窗时的 wctx.mouse）。
 
-    def click_after_hit(self, ctx, x, y, mouse=None, speed=None, delay=None):
-        """识别命中后停顿（默认 0.5~1.5s；组队握手传 delay=TEAM_CLICK_DELAY）再点击。
-        急停后不再发出点击；mouse 用来点别的窗口（如轮询队员窗时的 wctx.mouse）。"""
-        self.pause_before_click(ctx, delay)
+        scene/rect（可选）：识别命中时的场景帧及其屏幕矩形（两者配套）。
+        调试点击截图用命中帧（没传则现场抓一帧），保证诊断图与识别命中的业务日志对应同一目标。"""
         if ctx.should_stop():
             return
-        (mouse or ctx.mouse).click(x, y, speed=speed)
+        m = mouse or ctx.mouse
+        dbg_fn = getattr(ctx, "debug_click_snapshot", None)
+        dbg_on = getattr(ctx, "_debug_on", None)
+        if dbg_fn is not None and callable(dbg_on) and m is getattr(ctx, "mouse", None):
+            try:
+                on = bool(dbg_on())
+            except Exception:
+                on = False
+            if on:
+                r = rect
+                if r is None:
+                    try:
+                        r = ctx.window.rect()
+                    except Exception:
+                        r = None
+                sc = scene
+                if sc is None and r is not None:
+                    try:
+                        sc = ctx.window.grab_screen(r)
+                    except Exception:
+                        sc = None
+                if sc is not None and r is not None:
+                    saved = dbg_fn("left", x, y, scene=sc, rect=r)
+                    if saved:
+                        prev_skip = getattr(ctx, "_click_dbg_skip", False)
+                        ctx._click_dbg_skip = True
+                        try:
+                            m.click(x, y, speed=speed)
+                        finally:
+                            ctx._click_dbg_skip = prev_skip
+                        return
+        m.click(x, y, speed=speed)
 
     def _wait_activity_ui(self, ctx, threshold, timeout=3.0, rect_region=None):
         """确认「活动」界面已真正打开：发完 open_activity 快捷键后等共享模板 activity_ui_flag 出现。
@@ -776,8 +802,7 @@ class Task:
                 if hit is None:
                     return scan.SCROLL, None
                 sx, sy, score = rect[0] + hit[0], rect[1] + hit[1], hit[2]
-                # 识别命中后拟人停顿再双击（双击一次=用掉一瓶），与宝图双击藏宝图同款
-                self._hpmp_sleep(ctx, random.uniform(*CLICK_DELAY))
+                # 识别命中后立即双击（双击一次=用掉一瓶）
                 if ctx.should_stop():
                     return scan.ACCEPT, (sx, sy, score)
                 ctx.mouse.double_click(sx, sy)

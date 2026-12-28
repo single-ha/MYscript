@@ -451,7 +451,8 @@ class ZhuaguiTask(Task):
                     recover += 1
                     clock_hit = self._match_scene(cur, scene_rect, "clock", threshold)
                     if clock_hit is not None:
-                        self.click_after_hit(ctx, clock_hit[0], clock_hit[1])
+                        self.click_after_hit(ctx, clock_hit[0], clock_hit[1],
+                                             scene=cur, rect=scene_rect)
                         if double_gap > 0:
                             self._interruptible_sleep(ctx, self._jitter(double_gap, ctx))
                             ctx.mouse.click(clock_hit[0], clock_hit[1])

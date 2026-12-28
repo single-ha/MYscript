@@ -312,7 +312,8 @@ class WeeklyBaseTask(Task):
                     if leave_tpl is not None and now >= leave_cool_until:
                         h_leave = self._match_scene(cur, rect, "leave_maze_tower", threshold)
                         if h_leave is not None:
-                            self.click_after_hit(ctx, h_leave[0], h_leave[1])
+                            self.click_after_hit(ctx, h_leave[0], h_leave[1],
+                                                 scene=cur, rect=rect)
                             ctx.log(f"检测到「离开迷魂塔」（{h_leave[2]:.3f}），点击后判定本轮结束。", level="hit")
                             self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
                             self._back_to_main(ctx)
@@ -329,7 +330,8 @@ class WeeklyBaseTask(Task):
                         # 识别到「进入战斗」按钮：优先点它，且不再需要补点小闹钟
                         clock_retry_at = 0.0
                         if now >= enter_cool_until:
-                            self.click_after_hit(ctx, hit[0], hit[1])
+                            self.click_after_hit(ctx, hit[0], hit[1],
+                                                 scene=cur, rect=rect)
                             fights += 1
                             ctx.log(f"第 {rounds} 轮第 {fights} 场：点「进入战斗」（{hit[2]:.3f}）。",
                                     level="hit")
@@ -345,7 +347,8 @@ class WeeklyBaseTask(Task):
                         # 首击后超 clock_retry_gap_sec（默认3s）仍没识别到「进入战斗」→ 补点一次；
                         # 画面里找不到小闹钟/已进战斗（外层 battle_flag 分支）不盲点。
                         if clock_hit is not None:
-                            self.click_after_hit(ctx, clock_hit[0], clock_hit[1])
+                            self.click_after_hit(ctx, clock_hit[0], clock_hit[1],
+                                                 scene=cur, rect=rect)
                             ctx.log(f"点「小闹钟」寻路（{clock_hit[2]:.3f}，"
                                     f"超 {clock_retry_gap:g}s 未见「进入战斗」，补点一次）。", level="hit")
                             clock_cool_until = now + clock_cooldown
@@ -355,7 +358,8 @@ class WeeklyBaseTask(Task):
                         continue
                     if clock_hit is not None and now >= clock_cool_until:
                         # 小闹钟先只点一次，不连点；3s 内识别到「进入战斗」或战斗标识就不会再补点。
-                        self.click_after_hit(ctx, clock_hit[0], clock_hit[1])
+                        self.click_after_hit(ctx, clock_hit[0], clock_hit[1],
+                                             scene=cur, rect=rect)
                         ctx.log(f"点「小闹钟」寻路（{clock_hit[2]:.3f}）。", level="hit")
                         clock_retry_at = now + clock_retry_gap
                         clean_since = None
@@ -619,7 +623,7 @@ class WeeklyBaseTask(Task):
             cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
             hit = self._match_scene(cur, scene_rect, flag_key, threshold)
             if hit is not None:
-                self.click_after_hit(ctx, hit[0], hit[1])
+                self.click_after_hit(ctx, hit[0], hit[1], scene=cur, rect=scene_rect)
                 ctx.log(f"点「{label}」（{hit[2]:.3f}）。", level="hit")
                 self._interruptible_sleep(ctx, self._jitter(0.4, ctx))
                 return True
