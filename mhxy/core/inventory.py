@@ -16,7 +16,7 @@
        按该步 label 文字走整图 RapidOCR 兜底定位并点文字框中心）→ 收尾(close)关掉残留窗口回干净列表。例：
          · 使用/丢弃：点物品弹菜单 → 点「使用」/「丢弃」→（丢弃这类破坏性动作再点确认「确定」）；
          · 商会出售：左键点物品弹详情 →（有「更多」就点）→「商会出售」→ 出售窗点「满」→「出售」；
-         · 摆摊出售：左键点物品弹详情 →（有「更多」就点）→「摆摊出售」→「本服上架」→ 右键关出售窗回包裹；
+         · 摆摊出售：左键点物品弹详情 →（有「更多」就点）→「摆摊出售」→「本服上架」→ 判定成功后先关闭摆摊界面再处理下一件；
        加新出售/处理方式只需在 _ACTION_SPECS 加一项 + 注册对应按钮模板，core 其余与 GUI 都不用动。
   ④ 一遍 = 一次完整 top→bottom 扫描；可配 passes 多遍兜底（丢/卖后列表会变短，位置变化保证覆盖）。
 
@@ -33,7 +33,7 @@ import random
 from . import vision
 from . import ocr
 from . import scan
-from .config import match_threshold
+from .config import match_threshold, BACK_CLOSE_TPL_KEY, MARKET_UI_TPL_KEY
 from .input import CLICK_DELAY
 
 # 动作声明式步骤序列：每个动作 = 点开物品(open) → 逐步点序列按钮(steps) → 收尾(close)。
@@ -42,14 +42,16 @@ from .input import CLICK_DELAY
 #          button 点法(默认 left), wait 点后等待秒(缺省 step_wait_sec)}。
 #   confirm: True 时走旧式 discard_confirm_button 确认框（丢弃）；显式步骤序列的出售不用它。
 #   close: panel=发 close_panel(ESC) 关菜单/确认框——用于「会一直开着等你 ESC」的右键菜单（使用/丢弃）；
-#          right =在窗口中心右键关弹窗——用于「会一直开着等你右键」的弹窗（摆摊出售窗）；
+#          right =关摆摊出售界面：优先点共享关闭按钮(back_close)，否则窗口中心右键，并循环确认摆摊界面已关
+#                 （上架成功时可能先压着别的小窗，一次右键只关掉上层、摆摊界面还留着；见 _close_stall_interface）；
 #          auto  =动作末步会【自我关闭】其窗口（如商会出售点「出售」后窗口自动关回包裹）→ 默认**啥都不做**，
 #                 只有探测到该动作的子面板还在（出售/满 等按钮仍能匹配到）才补发一记 ESC 关它。
 #                 ⚠ 绝不无脑 ESC：窗口已自动关掉时，那记 ESC 会落到包裹本身把包裹关了——已踩坑：
 #                   商会出售完一件后整理就提前收工（ESC 关了包裹，后续物品全没了，见 _cleanup）。
 #   retry_shelf: True 时（摆摊出售）点完「本服上架」不立刻收尾关窗，留在摆摊界面整窗识别该物品图：
 #          仍识别到=上架失败 → 点道具图 → 再点「本服上架」，直到识别不到为止；
-#          最多尝试次数读 loop.stall_sell_max_attempts（<=0 一直重试；>0 只尝试这么多次）。
+#          最多尝试次数读 loop.stall_sell_max_attempts（<=0 一直重试；>0 只尝试这么多次）；
+#          判定成功后由收尾关闭摆摊界面，再继续同屏后续道具。
 # 加新出售/处理方式只需在此加一项 + 在 config/CALIBRATION 注册对应按钮模板，core 其余与 GUI 全不动。
 _ACTION_SPECS = {
     "use": {
@@ -378,18 +380,15 @@ class InventoryOrganizer:
 
     def _cleanup(self, spec):
         """动作收尾，把残留菜单/弹窗关掉回干净的包裹列表（见 _ACTION_SPECS 的 close 说明）。
-        close=right：窗口中心右键关弹窗（摆摊出售窗靠右键回包裹）；
+        close=right：关闭摆摊出售界面（优先点共享关闭按钮，否则右键；循环确认摆摊界面已关，见 _close_stall_interface）；
         close=auto ：动作窗口会自我关闭（商会出售点「出售」即自动关回包裹）——【默认不发任何键】，
                      仅当探测到子面板还在（出售/满 等按钮仍匹配）才补发 close_panel 关它；
                      **绝不无脑 ESC**，否则窗口已自动关掉时这记 ESC 会把包裹关了（踩坑：整理提前收工）。
         其余(panel)：发 close_panel(ESC) 关「会一直开着等 ESC」的右键菜单/确认框（使用/丢弃）。"""
         close = spec.get("close")
         if close == "right":
-            rect = self.ctx.window.rect()
-            if rect is not None:
-                self.ctx.mouse.right_click(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
-            else:
-                self.ctx.send_hotkey("close_panel")
+            self._close_stall_interface()
+            return
         elif close == "auto":
             if self._action_panel_present(spec):
                 self.ctx.send_hotkey("close_panel")   # 子面板没自动关掉，补一记 ESC 关它
@@ -397,6 +396,68 @@ class InventoryOrganizer:
         else:
             self.ctx.send_hotkey("close_panel")
         self._sleep(self._jitter(0.3))
+
+    def _shared_marker(self, key):
+        """找公共标定共享模板（摆摊界面标识 / 返回主界面关闭按钮），命中返回屏幕坐标，否则 None。
+        懒加载 ui_state（与 _close_bag 一致，避免 core 反向依赖 ui）。"""
+        from ..ui import ui_state
+        try:
+            return ui_state.find_shared_template(self.ctx.cfg, self.ctx.window, key,
+                                                 threshold=self.threshold)
+        except Exception:
+            return None
+
+    def _stall_ui_present(self):
+        """摆摊界面（或压在它上面的弹窗）是否仍在屏上。
+        依据：本动作自己的按钮模板（「本服上架」/「摆摊出售」）或公共标定「摆摊界面标识」/
+        「返回主界面关闭按钮」任一可见。供 _close_stall_interface 在每次关闭动作后确认确实关掉，
+        避免只关掉最上层小窗、摆摊界面还留着就继续处理下一件道具。"""
+        for key in ("stall_shelf_button", "stall_sell_button"):
+            if self._btn.get(key) is not None and self._find_full_wait(key, 0.0) is not None:
+                return True
+        if self._shared_marker(MARKET_UI_TPL_KEY) is not None:
+            return True
+        if self._shared_marker(BACK_CLOSE_TPL_KEY) is not None:
+            return True
+        return False
+
+    def _close_stall_interface(self):
+        """摆摊出售收尾：确保关闭摆摊界面（及其上层残留小窗），再继续处理同屏后续道具。
+
+        每轮优先点公共标定「返回主界面关闭按钮」(back_close，摆摊界面的 ×，与背包的 panel_close
+        不同，不会误关背包)；没认出 × 才退回在窗口中心右键（摆摊弹窗认右键）。每次操作后重新探测
+        摆摊界面是否还在：判定上架成功时可能还压着别的小窗，第一次右键只关掉最上层，摆摊界面仍在，
+        这里会继续关直到确实关掉；最多 stall_close_max_tries 轮（缺省 4）。
+        ⚠ 绝不按 ESC / 不点 panel_close：若摆摊已关、只剩背包，ESC/背包×会误关背包导致整理提前收工。"""
+        ctx = self.ctx
+        try:
+            max_tries = int(self.loop.get("stall_close_max_tries", 4) or 4)
+        except (TypeError, ValueError):
+            max_tries = 4
+        max_tries = max(1, max_tries)
+        settle = self.loop.get("action_settle_sec", 0.3)
+        for i in range(max_tries):
+            if ctx.should_stop():
+                return
+            hit = self._shared_marker(BACK_CLOSE_TPL_KEY)
+            if hit is not None:
+                self._click("left", hit[0], hit[1])
+                ctx.log(f"  · 点摆摊界面「关闭按钮」关闭（第 {i + 1} 次）。")
+            else:
+                rect = ctx.window.rect()
+                if rect is not None:
+                    ctx.mouse.right_click(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+                else:
+                    ctx.send_hotkey("close_panel")
+                ctx.log(f"  · 右键关闭摆摊界面残留窗口（第 {i + 1} 次）。")
+            self._sleep(self._jitter(settle))
+            if ctx.should_stop():
+                return
+            if not self._stall_ui_present():
+                ctx.log("  · 摆摊界面已关闭。", level="info")
+                return
+        ctx.log(f"  · 已尝试关闭摆摊界面 {max_tries} 次仍检测到残留，继续处理后续道具"
+                f"（请检查 back_close 标定或手动关闭）。", level="warn")
 
     def _action_panel_present(self, spec):
         """该动作【自己的子面板】是否还在屏上：用它步骤里的按钮模板单帧探测，任一仍匹配即认为面板还开着。
