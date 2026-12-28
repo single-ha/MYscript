@@ -10,7 +10,9 @@ FlowItem（基类）：序号 badge、可点标题 chip、就绪状态胶囊，�
     （换成另一个任务或组队/解散集体动作）；
   · FlowControlItem：定时/整理/关机这类流程控制行（也是 steps 里的伪步骤）——
     右侧 ＋/✕ + 一个启停开关，「定时」行额外带一个 HH:MM 时刻输入框（存 step.time，
-    关闭开关也会记住时刻）；点标题同样可改成其它任务/流程；就绪态=开启/停用；
+    关闭开关也会记住时刻），「整理背包」行额外带一个「摆摊尝试次数」输入框（存该步骤
+    自己的 stall_sell_max_attempts，与工具→整理背包页的配置完全隔离、各读各的）；
+    点标题同样可改成其它任务/流程；就绪态=开启/停用；
     定时与整理背包按拖到的位置参与执行编号（各号走到该步时等待到点/直接整理），
     关机固定在链尾（整条链跑完后生效）。
 弹窗（DailyFlowPage）只负责 steps 数据、拖拽排序与存盘，不关心行内控件怎么搭。
@@ -345,11 +347,21 @@ class FlowControlItem(FlowItem):
                          "若已过则顺延到次日该时刻）。",
                     self.page.fonts)
             self.time_entry = ent
+            self.organize_attempts_var = None
+            self.organize_attempts_entry = None
 
+            add_col, del_col, sw_col = 5, 6, 7
+        elif self.name == "organize":
+            # 整理背包行：摆摊尝试次数输入框 / ＋ / ✕ / 开关
+            self.time_var = None
+            self.time_entry = None
+            self._build_organize_attempts(3)
             add_col, del_col, sw_col = 5, 6, 7
         else:
             self.time_var = None
             self.time_entry = None
+            self.organize_attempts_var = None
+            self.organize_attempts_entry = None
             add_col, del_col, sw_col = 3, 4, 5
 
         add_btn = ctk.CTkButton(self, text="＋", font=self.page.fonts["body_b"],
@@ -376,6 +388,32 @@ class FlowControlItem(FlowItem):
                            button_color=T.ON_ACCENT, command=self._on_switch)
         sw.grid(row=0, column=sw_col, rowspan=2, padx=(8, 14), pady=5)
         self.switch = sw
+
+    def _build_organize_attempts(self, col):
+        """整理背包行内联「摆摊尝试次数」输入：写本 step 自己的 stall_sell_max_attempts，
+        与工具→整理背包页的 tasks.organize_bag.loop.stall_sell_max_attempts 完全隔离。"""
+        ctk.CTkLabel(self, text="摆摊尝试次数", font=self.page.fonts["small"],
+                     text_color=T.TEXT_DIM).grid(row=0, column=col, rowspan=2,
+                                                 padx=(4, 4), pady=5)
+        self.organize_attempts_var = ctk.StringVar(
+            value=str(self.page.organize_stall_attempts_value(self.step)))
+        ent = ctk.CTkEntry(self, textvariable=self.organize_attempts_var, width=52,
+                           font=self.page.fonts["body"], justify="center",
+                           fg_color=T.SURFACE_2, border_color=T.BORDER)
+        ent.grid(row=0, column=col + 1, rowspan=2, padx=(0, 4), pady=5)
+        ent.bind("<FocusOut>", lambda e: self._commit_organize_attempts())
+        ent.bind("<Return>", lambda e: self._commit_organize_attempts())
+        Tooltip(ent, "整理背包步骤的「摆摊出售尝试次数」：\n"
+                     "0 或负数=一直尝试到某次点「本服上架」后识别不到道具图为止；\n"
+                     "正数=最多尝试这么多次「本服上架」（初始那一次算第 1 次）。\n"
+                     "这里只属于本整理背包步骤（存 tasks.daily.steps），与「工具→整理背包」页的\n"
+                     "配置相互独立、各读各的；失焦/回车即保存。",
+                self.page.fonts)
+        self.organize_attempts_entry = ent
+
+    def _commit_organize_attempts(self):
+        val = self.page.save_organize_stall_attempts(self.step, self.organize_attempts_var.get())
+        self.organize_attempts_var.set(str(val))
 
     @staticmethod
     def _norm_time(raw):

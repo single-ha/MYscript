@@ -30,6 +30,7 @@ from ...tasks.daily import (
     ORGANIZE_STEP, ORGANIZE_STEP_TITLE, FLOW_ORDERED_KEY,
     FLOW_TIMING_STEP, FLOW_SHUTDOWN_STEP, FLOW_SINGLE_STEPS, FLOW_STEPS,
     FLOW_TIMING_INLINE_KEY, normalize_flow_steps, normalize_hhmm,
+    normalize_stall_sell_max_attempts, DAILY_ORGANIZE_STALL_DEFAULT,
     timing_summary_label,
 )
 from ..common import Card, Tooltip, bind_wraplength, required_regions, required_templates
@@ -289,6 +290,26 @@ class DailyFlowPage(ctk.CTkToplevel):
         self.app.cfg = cfg
         return val
 
+    # ------------------------------------------------------------------ 整理背包摆摊尝试次数（日常步骤专用）
+    @staticmethod
+    def organize_stall_attempts_value(step=None):
+        """整理背包行显示的「摆摊尝试次数」：读该步骤自己的 stall_sell_max_attempts（未配置默认 5）。
+        与工具→整理背包页的 tasks.organize_bag.loop.stall_sell_max_attempts 完全独立。"""
+        raw = (step or {}).get("stall_sell_max_attempts", DAILY_ORGANIZE_STALL_DEFAULT)
+        return normalize_stall_sell_max_attempts(raw)
+
+    def save_organize_stall_attempts(self, step, raw):
+        """把整理背包行的摆摊尝试次数写回该 step 并保存 tasks.daily.steps。
+        非法/空输入回退该步骤已存值（未配置默认 5），返回规整后的整数供输入框回填。
+        不读也不写工具→整理背包页的 tasks.organize_bag.loop 配置。"""
+        try:
+            val = int(float(str(raw).strip()))
+        except (TypeError, ValueError):
+            val = self.organize_stall_attempts_value(step)
+        step["stall_sell_max_attempts"] = val
+        self._save_steps()
+        return val
+
     @staticmethod
     def _norm_hhmm(raw, default="10:00"):
         """把输入规整成合法 HH:MM；非法/空返回 default。实现统一在 tasks.daily.normalize_hhmm。"""
@@ -476,10 +497,14 @@ class DailyFlowPage(ctk.CTkToplevel):
 
     @staticmethod
     def _step_to_save(s):
-        # 只有「定时」步骤额外存 time=HH:MM；其余步骤只存 task/enabled，保持存盘干净
+        # 「定时」额外存 time=HH:MM；「整理背包」额外存该步骤自己的摆摊尝试次数
+        # （日常专属，与工具→整理背包页 tasks.organize_bag.loop 的同名键隔离）；
+        # 其余步骤只存 task/enabled，保持存盘干净。
         entry = {"task": s["task"], "enabled": bool(s["enabled"])}
         if s.get("task") == FLOW_TIMING:
             entry["time"] = DailyFlowPage._norm_hhmm(s.get("time"))
+        elif s.get("task") == FLOW_ORGANIZE:
+            entry["stall_sell_max_attempts"] = DailyFlowPage.organize_stall_attempts_value(s)
         return entry
 
     def _drag_start(self, event, item):
@@ -695,6 +720,12 @@ class DailyFlowPage(ctk.CTkToplevel):
             step["time"] = self._norm_hhmm(step.get("time"))
         elif "time" in step:
             step.pop("time", None)
+        if new == FLOW_ORGANIZE:
+            # 换成本流程行时给一个独立的默认摆摊尝试次数（绝不沿用工具页的值）
+            if "stall_sell_max_attempts" not in step:
+                step["stall_sell_max_attempts"] = DAILY_ORGANIZE_STALL_DEFAULT
+        elif "stall_sell_max_attempts" in step:
+            step.pop("stall_sell_max_attempts", None)
         # 旧行被换掉后：只有「整条链里不再存在该名字」时才标记 removed——普通任务借此阻止
         # 缺行补齐，定时/关机借此阻止下次加载被当旧 config 迁移/补回。可重复的组队/解散/整理
         # 若还留有同名行，则一个都不能标 removed（否则会误伤其余同名行）。

@@ -72,6 +72,8 @@ TEAM_STEP_TITLES = {TEAM_FORM_STEP: "组队", TEAM_DISBAND_STEP: "解散队伍"}
 #   · 旧版交接点「自动整理背包」：检测背包满图标，满了才整理（仅旧 config 走任务交接点，行为零回归）。
 ORGANIZE_STEP = "organize"
 ORGANIZE_STEP_TITLE = "整理背包"
+# 日常流程里「整理背包」步骤未单独配置时的摆摊出售尝试次数默认值（与工具页配置隔离）。
+DAILY_ORGANIZE_STALL_DEFAULT = 5
 # 流程控制里原生可重复的伪步骤（组队/解散/整理背包）：缺行补齐等不作用于它们。
 # （普通 CHAINABLE 任务现在也允许重复出现在 steps 里，由 normalize_flow_steps / _enabled_steps 逐行保留。）
 REPEATABLE_STEPS = TEAM_STEPS + [ORGANIZE_STEP]
@@ -131,6 +133,21 @@ def get_selected_dungeon_titles(cfg):
     return out
 
 
+def normalize_stall_sell_max_attempts(raw, default=DAILY_ORGANIZE_STALL_DEFAULT):
+    """把摆摊出售尝试次数规整成整数（<=0=一直重试到上架成功；>0=最多尝试该次数）。
+    非法/空输入回退 default（日常整理步骤未配置默认 5）。日常整理背包步骤与工具页各存各的。"""
+    try:
+        fallback = int(default)
+    except (TypeError, ValueError):
+        fallback = 0
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return fallback
+    try:
+        return int(float(str(raw).strip()))
+    except (TypeError, ValueError):
+        return fallback
+
+
 def normalize_hhmm(raw, default="10:00"):
     """把输入规整成合法 HH:MM；非法/空返回 default。流程弹窗定时行与本规整共用同一口径。"""
     if not raw:
@@ -165,7 +182,9 @@ def normalize_flow_steps(stored, removed=(), legacy=None):
       （开着的默认开启，timing 带上旧 schedule 时刻并插到链首以保留旧版「启动前等待」语义）；
       organize 仅在链中一个都没有时迁移，用户已移出（进 removed）不补。
 
-    返回行列表：每行 {"task": str, "enabled": bool}，定时行额外带 "time"。
+    返回行列表：每行 {"task": str, "enabled": bool}，定时行额外带 "time"；
+    整理背包行若存了 "stall_sell_max_attempts"（日常专属、与工具→整理背包页的
+    tasks.organize_bag.loop.stall_sell_max_attempts 隔离）则原样规整保留。
     legacy 形如 {"timing": "20:00", "shutdown": bool, "organize": bool}。"""
     removed = set(removed or ())
     legacy = legacy or {}
@@ -182,7 +201,13 @@ def normalize_flow_steps(stored, removed=(), legacy=None):
             continue
         if task == ORGANIZE_STEP:
             # 整理背包：允许在流程里出现多次，全部按存储位置/启用态保留。
-            out.append({"task": task, "enabled": bool(s.get("enabled", False))})
+            entry = {"task": task, "enabled": bool(s.get("enabled", False))}
+            # 摆摊尝试次数是日常整理步骤自己的配置（每个步骤独立存），旧配置没有此键就不补，
+            # 保持存盘干净；它与工具→整理背包页的 organize_bag.loop 下同名键互不相干。
+            if "stall_sell_max_attempts" in s:
+                entry["stall_sell_max_attempts"] = normalize_stall_sell_max_attempts(
+                    s.get("stall_sell_max_attempts"))
+            out.append(entry)
             organize_count += 1
             continue
         if task in TEAM_STEPS:
@@ -262,7 +287,8 @@ class DailyTask(Task):
         self._any_real_run = False     # 本趟是否有任何任务真跑（演练/未就绪被跳过的都不算）
         self._team_ready = False       # 本趟是否已组好队：第一个多人步组好后，后续多人步复用（不重复组队）
         self.current_log_source = None  # 开场/收尾日志先按「日常」；进子任务时由 _begin_step/_run_collective 改写
-        steps = self._enabled_steps(ctx)
+        flow_rows = self._enabled_flow_rows(ctx)
+        steps = [row.get("task") for row in flow_rows]
         if not steps:
             ctx.log("没有勾选任何任务，已停止。", level="error")
             return
@@ -287,6 +313,10 @@ class DailyTask(Task):
             ctx.window = wins[0]
             wctxs = [ctx]
         chains = [self._new_chain(w) for w in wctxs]
+        # 每个号共用同一份启用步骤行（含整理背包步骤的日常专属摆摊尝试次数），
+        # 链路游标 idx 与 steps 下标一一对应；_run_organize_step 按当前行读取配置。
+        for c in chains:
+            c["flow_rows"] = flow_rows
 
         titles = " → ".join(self._title_of(n, ctx) for n in steps)
         mode = f"多开 {len(wctxs)} 个号·每窗口独立任务链轮转" if multi else "单号"
@@ -468,14 +498,19 @@ class DailyTask(Task):
         上整理一次（不汇合、不是集体屏障，多开时各号随各自进度独立整理）；整条流程可放多个。
 
         与旧版任务交接点「自动整理背包」不同：这是用户显式排进流程的动作，故无视 auto_organize
-        旧开关强制执行（force=True），且不检测背包满，不管满没满都直接整理一次。"""
+        旧开关强制执行（force=True），且不检测背包满，不管满没满都直接整理一次。
+        摆摊尝试次数读本整理步骤自己的 "stall_sell_max_attempts"（未配置默认 5），
+        与工具→整理背包页的 tasks.organize_bag.loop.stall_sell_max_attempts 各读各的。"""
         wctx = c["wctx"]
         try:
             if not ui_state.is_main_screen(wctx.cfg, wctx.window):
                 wctx.log("整理背包前未在主界面，先按 Esc/右键逐层退回主界面…", level="info")
                 ui_state.back_to_main_screen(wctx.cfg, wctx.window)
+            row = c.get("cur_flow_row") or {}
+            attempts = normalize_stall_sell_max_attempts(
+                row.get("stall_sell_max_attempts", DAILY_ORGANIZE_STALL_DEFAULT))
             wctx.log("───── 流程步骤「整理背包」：直接整理本号背包 ─────", level="hit")
-            wctx.maybe_auto_organize(force=True)
+            wctx.maybe_auto_organize(force=True, stall_sell_max_attempts=attempts)
         except Exception as e:
             wctx.log(f"「整理背包」步骤异常（已忽略，继续）：{e}", level="warn")
 
@@ -519,6 +554,8 @@ class DailyTask(Task):
                 if cur == ORGANIZE_STEP:
                     # 走到「整理背包」步：在当前这个号上就地整理一遍（每号各自执行，不汇合），
                     # 随后推进到下一步。异常已在内部吞掉，绝不阻断整条链；整理前后显式查红/蓝补充。
+                    rows = c.get("flow_rows") or []
+                    c["cur_flow_row"] = rows[c["idx"]] if c["idx"] < len(rows) else {}
                     self.current_log_source = ORGANIZE_STEP
                     self._poll_step_hpmp(ctx, c, self, "整理背包前")
                     if not ctx.should_stop():
@@ -953,9 +990,10 @@ class DailyTask(Task):
         }
         return normalize_flow_steps(tc.get("steps", []), tc.get("removed_tasks") or (), legacy)
 
-    def _enabled_steps(self, ctx):
-        """返回本趟真正会跑的任务/步骤名列表，顺序=执行顺序，**与流程控制弹窗、起始页摘要严格同源**
-        （都走 normalize_flow_steps），保证「界面上看到的顺序 == 引擎实际跑的顺序」：
+    def _enabled_flow_rows(self, ctx):
+        """返回本趟真正会执行的启用步骤行（规整后的 dict 列表，含整理背包步骤自己的配置），
+        顺序=执行顺序，**与流程控制弹窗、起始页摘要严格同源**（都走 normalize_flow_steps），
+        保证「界面上看到的顺序 == 引擎实际跑的顺序」：
         ① 行级 enabled=False 的跳过；task="" 空白占位跳过；被 removed_tasks 明确移出的不补；
         ② 存储 steps 里缺的普通任务按 CHAINABLE 顺序补到末尾（默认启用）；
         ③ 严格按规整后的存储顺序（用户拖成啥就跑成啥，单人/多人可任意穿插），不再按多人/单人
@@ -975,9 +1013,9 @@ class DailyTask(Task):
                     continue
                 name = step.get("task")
                 if name in REPEATABLE_STEPS:
-                    out.append(name)
+                    out.append(step)
                 elif name in CHAINABLE and step.get("enabled"):
-                    out.append(name)
+                    out.append(step)
             return out
 
         out = []
@@ -988,10 +1026,14 @@ class DailyTask(Task):
             if name == FLOW_SHUTDOWN_STEP:
                 continue                       # 关机由引擎在整条链跑完后按 loop.shutdown_after 固定处理
             if name in REPEATABLE_STEPS or name == FLOW_TIMING_STEP:
-                out.append(name)               # 组队/解散/整理/定时：按存储位置，可重复项不去重
+                out.append(row)                # 组队/解散/整理/定时：按存储位置，可重复项不去重
             elif name in CHAINABLE:
-                out.append(name)               # 普通任务同样逐行保留（允许同一任务出现多次）
+                out.append(row)                # 普通任务同样逐行保留（允许同一任务出现多次）
         return out
+
+    def _enabled_steps(self, ctx):
+        """返回本趟真正会跑的任务/步骤名列表，顺序=执行顺序（_enabled_flow_rows 的任务名投影）。"""
+        return [row.get("task") for row in self._enabled_flow_rows(ctx)]
 
     def _time_limit(self, ctx):
         tc = ctx.task_cfg(self.name)

@@ -1232,6 +1232,9 @@ DEFAULT_CONFIG = {
             "steps": ([{"task": n, "enabled": True} for n in SINGLE_TASK_ORDER]
                       + [{"task": "dungeon", "enabled": True},
                          {"task": "zhuagui", "enabled": True}]),
+            # steps 里的「整理背包」步骤（task="organize"）可带自己的 "stall_sell_max_attempts"
+            #   （摆摊出售尝试次数，<=0=一直重试到上架成功，未配置默认 5）：只属于该日常步骤，
+            #   与工具→整理背包页的 tasks.organize_bag.loop.stall_sell_max_attempts 完全隔离、各读各的。
             "loop": {
                 "time_limit_min": 0,          # 整条龙的时间上限(分钟)安全网，0=不限；正常按各子任务自身条件跑完
                 "shutdown_after": False,      # 跑完关机：整条龙全部跑完（且有实跑任务）后延迟关机

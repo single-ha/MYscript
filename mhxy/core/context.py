@@ -231,14 +231,18 @@ class TaskContext:
     # ---- 整理背包 / 自动整理背包 ----
     # · 旧结构链交接点「自动整理背包」：daily._organize_between 调用 maybe_auto_organize()
     #   （受 auto_organize 开关 + 节流门控，检测到背包满图标才整理）；
-    # · 新结构链显式「整理背包」步骤：daily._run_organize_step 调用 maybe_auto_organize(force=True)
-    #   （不检测背包满、不看不节流，走到该步就直接整理）。
-    def maybe_auto_organize(self, force=False):
+    # · 新结构链显式「整理背包」步骤：daily._run_organize_step 调用
+    #   maybe_auto_organize(force=True, stall_sell_max_attempts=日常步骤自己的值)
+    #   （不检测背包满、不看不节流，走到该步就直接整理；摆摊尝试次数与工具→整理背包页隔离）。
+    def maybe_auto_organize(self, force=False, stall_sell_max_attempts=None):
         """整理背包。两种模式：
 
         - force=False：旧版「自动整理背包」（任务交接处触发）——要开 tasks.organize_bag.auto_organize，
           按节流间隔触发；先检测「背包满图标」(bag_full_icon)，命中（背包已满）才整理，没满只打调试日志跳过。
         - force=True：日常流程里的「整理背包」步骤——无视开关与节流，也不检测背包是否已满，直接整理。
+        stall_sell_max_attempts 非 None 时仅覆盖本次传入 InventoryOrganizer 的
+        loop.stall_sell_max_attempts（日常整理步骤用自己的值），不改写 tasks.organize_bag 配置；
+        None 时沿用 tasks.organize_bag.loop.stall_sell_max_attempts（工具页/旧版自动整理）。
         窗口未定位时跳过；未标定可整理物品等由 InventoryOrganizer 内部提示并跳过。"""
         ob = self.task_cfg("organize_bag")
         if not force and not ob.get("auto_organize"):
@@ -280,6 +284,16 @@ class TaskContext:
         except Exception:
             pass
         from .inventory import InventoryOrganizer   # 延迟导入，避免 core 内循环依赖
+        if stall_sell_max_attempts is not None:
+            # 只覆盖本次运行副本的 loop 值，绝不回写 self.cfg / tasks.organize_bag。
+            try:
+                attempts = int(float(stall_sell_max_attempts))
+            except (TypeError, ValueError):
+                attempts = 0
+            ob = dict(ob)
+            loop_copy = dict(loop)
+            loop_copy["stall_sell_max_attempts"] = attempts
+            ob["loop"] = loop_copy
         try:
             InventoryOrganizer(self, ob, dry_run=False).organize()
         except Exception as e:
