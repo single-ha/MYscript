@@ -22,7 +22,8 @@ class SectGateTask(WeeklyBaseTask):
 
     # 门派闯关寻路到 NPC 后对话框里那个按钮文案就是「门派闯关」（不是通用的「参加活动」），
     # 故把共用 spec 里 confirm 键的【显示名】改成「门派闯关按钮」——键仍为 confirm（流程读图与
-    # 已标定模板都按该键存取，不受影响）；海底世界/迷魂塔沿用基类显示名「NPC『参加活动』按钮」。
+    # 已标定模板都按该键存取，不受影响）；迷魂塔沿用基类显示名「NPC『参加活动』按钮」
+    # （海底世界没有这一步，已在自己的 CALIBRATION 里去掉 confirm 项）。
     CALIBRATION = {
         **WeeklyBaseTask.CALIBRATION,
         "templates": [

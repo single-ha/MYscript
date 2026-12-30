@@ -6,6 +6,8 @@
   领任务  打开活动列表 → 找到活动卡片 → 点「参加」→ 角色自动寻路到活动 NPC → 点「参加活动」
           三个任务的差异只在最后这个 NPC 对话框按钮（图样文案不同）→ 各自在命名空间里标
           定自己的 confirm 模板即可，代码零差异。
+          ★ 海底世界没有 NPC「参加活动」按钮这一步（NEEDS_CONFIRM=False，user 2026-12-30）：
+            点完「参加」自动寻路后直接弹「选择玩法」界面 → 点玩法 → 点公共「确认」。
           ★ 门派闯关还要再多点一下「领取任务」（NEEDS_CLAIM_TASK 开关，user 2026-09-28 反馈）：
             点完「参加活动」后点「领取任务」才真正领到任务。该模板(claim_task)是**必标**，
             没标 preflight 直接拒跑；万一某轮等不到这个按钮，仍只提示不阻断（可能已直接进任务场景）。
@@ -53,8 +55,8 @@ def without_templates(spec, *drop_keys):
     """派生一份「去掉某些模板行」的标定 spec，让用不到那一步的周常向导里不出现该条目。
 
     三个周常共用同一份 CALIBRATION（差异只在各自命名空间存的模板图），但「领取任务」只有
-    门派闯关要点、且是必标。保留在共用 spec 里会让海底世界/迷魂塔也被迫去标一个用不上的图
-    （必标 = 缺了 preflight 直接拒跑），故让这两个子类各自剥掉。
+    门派闯关要点、且是必标；海底世界连 NPC「参加活动」按钮（confirm）都没有。保留在共用 spec
+    里会让用不上的周常也被迫去标一个用不上的图（必标 = 缺了 preflight 直接拒跑），故让子类各自剥掉。
     """
     out = dict(spec)
     out["templates"] = [t for t in spec.get("templates", []) if t[0] not in drop_keys]
@@ -100,13 +102,19 @@ class WeeklyBaseTask(Task):
         "watchlist": False,
     }
 
+    # 点完「参加」自动寻路到 NPC 后，是否要等 NPC 对话框里的「参加活动」按钮（confirm）。
+    # 门派闯关/迷魂塔有这一步；海底世界没有（点「参加」自动寻路后直接弹「选择玩法」界面，
+    # user 2026-12-30）→ 子类置 False，_do_accept 跳过 confirm 点击，向导里也去掉该项标定。
+    NEEDS_CONFIRM = True
+
     # 点完 NPC「参加活动」之后，是否还要再点一下「领取任务」（user 2026-09-28：门派闯关要）。
     # 做成类属性开关而不是子类各自实现：三个周常共用同一份流程代码，只由这个开关决定走不走这一步，
     # 新增周常想加这步就置 True（再在标定向导里把「领取任务」模板标上，它随之成为必标）。
     NEEDS_CLAIM_TASK = False
 
     # 点完 NPC「参加活动」后，是否还要再走「选择玩法 → 点公共确认」两步（user 2026-11-19：
-    # 海底世界专属）。confirm 模板 = NPC「参加活动」按钮（此前最后一步）；select_play=弹出的
+    # 海底世界专属；2026-12-30 确认海底世界没有 NPC「参加活动」步骤，点「参加」自动寻路后
+    # 直接弹「选择玩法」界面，故海底世界同时置 NEEDS_CONFIRM=False）。select_play=弹出的
     # 「选择玩法」界面里要点的那个玩法；确认按钮复用全局共享 gg_next（「任务配置」页「全局
     # 共享标定」卡里标一次，与抓鬼「确定按钮」同款）。其余周常不走这两步。
     NEEDS_SELECT_PLAY = False
@@ -423,17 +431,20 @@ class WeeklyBaseTask(Task):
             self._abort_capture(ctx, regions)
             return False
 
-        # 点完「参加」→ 角色自动寻路到 NPC → 等对话框出「参加活动」按钮（每个活动模板不同）
-        npc_to = loop.get("npc_dialog_sec", 60)
-        if not self._click_when(ctx, "confirm", "参加活动", regions, threshold, npc_to):
-            ctx.log("等 NPC 对话框「参加活动」按钮超时，中止。", level="error")
-            self._abort_capture(ctx, regions)
-            return False
-        ctx.log("已点「参加活动」，等进入任务场景…")
+        # 点完「参加」→ 角色自动寻路到 NPC → 等对话框出「参加活动」按钮（每个活动模板不同）。
+        # 海底世界没有这一步（NEEDS_CONFIRM=False）：自动寻路后直接弹「选择玩法」界面。
+        if self.NEEDS_CONFIRM:
+            npc_to = loop.get("npc_dialog_sec", 60)
+            if not self._click_when(ctx, "confirm", "参加活动", regions, threshold, npc_to):
+                ctx.log("等 NPC 对话框「参加活动」按钮超时，中止。", level="error")
+                self._abort_capture(ctx, regions)
+                return False
+            ctx.log("已点「参加活动」，等进入任务场景…")
         # 门派闯关：点完「参加活动」后还要点一下「领取任务」（只在开关打开时走，且不阻断流程）
         if self.NEEDS_CLAIM_TASK:
             self._do_claim_task(ctx, loop, regions, threshold)
-        # 海底世界：点完「参加活动」后弹「选择玩法」界面 → 点玩法 → 点公共「确认」（user 2026-11-19）
+        # 海底世界：点完「参加」自动寻路后直接弹「选择玩法」界面 → 点玩法 → 点公共「确认」
+        # （user 2026-11-19；2026-12-30 确认没有 NPC「参加活动」按钮这一步）
         if self.NEEDS_SELECT_PLAY:
             if not self._do_select_play(ctx, loop, regions, threshold):
                 return False
@@ -459,7 +470,8 @@ class WeeklyBaseTask(Task):
         return False
 
     def _do_select_play(self, ctx, loop, regions, threshold):
-        """海底世界：点完 NPC「参加活动」后弹「选择玩法」界面 → 点玩法 → 点公共「确认」按钮。
+        """海底世界：点完活动卡片「参加」自动寻路到 NPC 后直接弹「选择玩法」界面 → 点玩法
+        → 点公共「确认」按钮（没有单独的 NPC「参加活动」按钮步骤）。
 
         两步都用 _click_when（等按钮出现就点、超时返回 False）。任一步超时 = 中止整轮并截图存证
         （和领任务其它步骤同规格——这两步是进任务场景的必经环节，缺了后面等不到任务迹象也是中止）。
