@@ -995,6 +995,10 @@ class DungeonBaseTask(TuoyingFlow, Task):
         card_keys = self._entry_card_keys()
         # 找副本卡片直接用全局识别阈值（原「卡片专属阈值 card_match_threshold」已并入全局阈值）。
         card_cut = threshold
+        card_size = self._activity_card_size(ctx)
+        # 活动列表区域标定上缘可能切进第一行卡片（标题顶部被裁），导致首行卡片模板分数偏低；
+        # 低分候选时向上多抓这么一点再认一次（只在低分候选时触发，不影响正常滚动帧差）。
+        top_pad = max(12, int(round(card_size[1] * 0.30))) if card_size is not None else 24
 
         def grab_rect():
             rect = (ctx.window.region_to_screen_rect(list_region)
@@ -1006,21 +1010,53 @@ class DungeonBaseTask(TuoyingFlow, Task):
             # 侠士区标签页+第 N 个「进入」选对副本）；普通本只用普通卡。逐级找第一个有候选达到
             # card_cut 的模板，取其本屏全部候选（下面逐张核对，不直接取 cands[0]）。
             seek = 0.55  # 低门槛捞本屏所有候选，区分「没卡在屏」与「有卡但分数不足」
-            best_pick = None   # (key, tpl, sorted_cands)
-            meta = None        # (最高分, key)：仅当全没达到 card_cut 时用于告警
-            for k in card_keys:
-                tpl = self.flags.get(k)
-                if tpl is None:
-                    continue
-                cands = vision.match_multi(scene, tpl, seek) if scene is not None else []
-                if not cands:
-                    continue
-                cands.sort(key=lambda h: h[2], reverse=True)
-                if cands[0][2] >= card_cut:
-                    best_pick = (k, tpl, cands)
-                    break
-                if meta is None or cands[0][2] > meta[0]:
-                    meta = (cands[0][2], k)
+
+            def pick_cards(sc):
+                best = None   # (key, tpl, sorted_cands)
+                meta = None   # (最高分, key)：仅当全没达到 card_cut 时用于告警
+                for k in card_keys:
+                    tpl = self.flags.get(k)
+                    if tpl is None:
+                        continue
+                    cands = vision.match_multi(sc, tpl, seek) if sc is not None else []
+                    if not cands:
+                        continue
+                    cands.sort(key=lambda h: h[2], reverse=True)
+                    if cands[0][2] >= card_cut:
+                        # 只保留达到识别阈值的候选：seek 低门槛只是用来区分「没卡」与「分数不足」，
+                        # 共享模板在活动列表里可能对其它任务卡（如秘境降妖）产生 0.55~0.9 的弱命中；
+                        # 若把这类弱候选也拿去找「参加」，会误点其它任务卡，必须按 card_cut 过滤。
+                        best = (k, tpl, [h for h in cands if h[2] >= card_cut])
+                        break
+                    if meta is None or cands[0][2] > meta[0]:
+                        meta = (cands[0][2], k)
+                return best, meta
+
+            best_pick, meta = pick_cards(scene)
+            if best_pick is None and meta is not None:
+                # 首行卡片可能被活动列表区域上缘裁掉顶部导致分数略低（如 0.777）；
+                # 向上扩展 top_pad 再抓一帧重认，拿到达标候选就按扩展帧坐标继续。
+                try:
+                    win_rect = ctx.window.rect()
+                except Exception:
+                    win_rect = None
+                ext_top = rect[1] - top_pad
+                if win_rect is not None:
+                    ext_top = max(int(win_rect[1]), ext_top)
+                if ext_top < rect[1]:
+                    ext_rect = [rect[0], ext_top, rect[2], rect[3] + (rect[1] - ext_top)]
+                    ext_scene = None
+                    try:
+                        ext_scene = ctx.window.grab_screen(ext_rect)
+                    except Exception:
+                        ext_scene = None
+                    if (ext_scene is not None and getattr(ext_scene, "shape", None) is not None
+                            and int(ext_scene.shape[0]) == int(ext_rect[3])
+                            and int(ext_scene.shape[1]) == int(ext_rect[2])):
+                        best2, meta2 = pick_cards(ext_scene)
+                        if best2 is not None:
+                            scene, rect = ext_scene, ext_rect
+                            best_pick, meta = best2, meta2
             if best_pick is None:
                 if meta is not None:
                     # 本屏有候选但不够专属（镜像卡）——宁可滚动别处找，也不认成副本卡
