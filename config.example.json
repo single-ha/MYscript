@@ -650,6 +650,8 @@
                 "xiashi_tab": null,
                 "enter_dungeon": null,
                 "ready": null,
+                "ready_alt1": null,
+                "ready_alt2": null,
                 "ready_popup": null,
                 "skip": null,
                 "clock": null,

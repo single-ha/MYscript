@@ -66,6 +66,22 @@ from ..ui import ui_state
 
 DUNGEON_NS = "dungeon"                       # 共享配置命名空间（tasks.dungeon）
 
+# 侠士准备弹窗有时限：队员窗口点「准备」按钮时鼠标移动用更快倍率（普通点击默认 2.5，
+# 这里 8.0；user 2026-12-30 反馈准备界面有时间限制，队员窗口点确定要快一点；
+# 2026-12-31 准备按钮有动效，进一步压缩轮询/移鼠耗时）。
+READY_CLICK_SPEED = 8.0
+# 有队员待准备时轮询节拍（原固定 0.4s ±40% → 压到 0.15s ±40%，更快撞上按钮动效能识别的帧）。
+READY_POLL_SEC = 0.15
+# 准备按钮有动效：单帧模板未命中但分数接近阈值时，隔 READY_BURST_GAP 再抓一帧重认（最多抓 READY_BURST_FRAMES 帧），
+# 覆盖动效不同相位，不等下一轮节拍。
+READY_BURST_FRAMES = 2
+READY_BURST_GAP = 0.06
+READY_BURST_NEAR_MISS = 0.12
+# 等队员准备期间队长窗口检查降频（秒）：不每轮切回队长抓图，只在命中/超时/到点时才查。
+READY_CAPTAIN_SCAN_SEC = 0.8
+# 准备按钮的可选「动效帧」模板键（不同动画阶段各标一张；未标也能跑，任一命中即点）。
+READY_ALT_TPL_KEYS = ("ready_alt1", "ready_alt2")
+
 # 共享模板键（存 tasks.dungeon.templates；clock 存 tasks.shared.templates（「任务配置」页全局共享标定，
 # task_config 叠加注入本任务 templates）；battle_flag 同理存 shared。由 _load_flags 统一读入）。
 # ⚠ 拓印资产（tuoying_title/upload/todo 模板 + tuoying_area）**不在本表**：由 core.tuoying_flow.TuoyingFlow
@@ -75,8 +91,8 @@ DUNGEON_NS = "dungeon"                       # 共享配置命名空间（tasks.
 # 副本结束判定已改为右侧任务栏区域 OCR 识别「完成」，不再用 settlement 结算界面模板。
 # 活动列表「参加」按钮优先用公共模板 join_button 匹配（base.Task._find_join_on_row），未标定/未命中走 OCR（_find_join_ocr）兜底。
 SHARED_TPL_KEYS = ["entry_common", "entry_xiashi", "select",
-                   "xiashi_tab", "enter_dungeon", "ready", "ready_popup",
-                   "skip", "skip_new", "clock", "enter",
+                   "xiashi_tab", "enter_dungeon", "ready", "ready_alt1", "ready_alt2",
+                   "ready_popup", "skip", "skip_new", "clock", "enter",
                    "battle_flag"]
 
 # 标定向导/就绪判据用的共享标定 spec（一次标定所有副本）
@@ -101,6 +117,11 @@ DUNGEON_CALIBRATION = {
 ("ready", "侠士准备按钮", "队员窗口准备弹窗里可点的「准备」按钮（连按钮一起框，仅侠士用，必标）："
                                   "轮询队员时点它。⚠ 队长窗口的准备弹窗里**没有**这个按钮，"
                                   "识别队长是否弹出准备弹窗请用『侠士本准备弹窗』，别用本项"),
+        ("ready_alt1", "侠士准备按钮（动效帧2，可选）",
+         "准备按钮有动效、单张模板偶尔认不出时，可在动效另一阶段（高亮/发光/缩放不同）再框一张按钮图；"
+         "轮询时所有准备模板任一命中即点。不标不影响运行，可选", True),
+        ("ready_alt2", "侠士准备按钮（动效帧3，可选）",
+         "同上：动效第三阶段再框一张（一般标 ready + alt1 两张即可）。不标不影响运行，可选", True),
         ("ready_popup", "侠士本准备弹窗", "准备弹窗**本身的特征**（如弹窗标题/边框/文字，框弹窗任何一块独特区域；"
                                    "**不是「准备」按钮**——队长窗口的准备弹窗里没有准备按钮，只能靠这个标志认出"
                                    "「准备已弹出」从而立即开始点队员准备）。可选：不标则等不到该信号、靠队员准备轮询"
@@ -705,6 +726,12 @@ class DungeonBaseTask(TuoyingFlow, Task):
         cur = wctx.window.grab_screen(rect)
         if cur is None:
             return False
+        return self._in_dungeon_frame(cur, threshold)
+
+    def _in_dungeon_frame(self, cur, threshold):
+        """对已抓到的帧判断是否已进入副本内场景（复用帧，不再二次抓图）。"""
+        if cur is None:
+            return False
         return (ui_state.is_present(cur, self.flags, "battle_flag", threshold)
                 or ui_state.is_present(cur, self.flags, "clock", threshold))
 
@@ -831,6 +858,7 @@ class DungeonBaseTask(TuoyingFlow, Task):
         交给副本内轮询继续，不再去搜 30s「进入」后中止。"""
         self._warn_popup_guard_if_unavailable(ctx)
         ready_tpl = self.flags.get("ready")
+        ready_tpls = self._ready_templates() if ready_tpl is not None else []
         # 等待窗：标了「准备」按钮（侠士）用 confirm_sec（原队员准备总超时）；否则用 enter_check_sec（普通进本校验窗）
         if ready_tpl is not None:
             wait_sec = float(loop.get("confirm_sec", 40))
@@ -846,68 +874,90 @@ class DungeonBaseTask(TuoyingFlow, Task):
         tuo_title = self._tuo_assets(ctx)["title"]
         ready_logged = False
         dialog_gone = False
+        dialog_visible = None
         extended = False
+        ready_diags = {}                 # 队员准备匹配的失败诊断（只在内存，超时才落盘）
+        last_captain_scan = 0.0
+        cur = None
 
         while not ctx.should_stop():
-            # 始终在队长窗口检测（队员准备点击会短暂切前台，点完/无命中时由 _process_ready_once 收尾回队长）
-            if not ctx.window.is_foreground():
-                ctx.window.activate()
-            scene_rect = self._scene_rect(ctx, regions)
-            cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
-
-            # ① 进本标识优先：跳过剧情/小闹钟 任一出现即判进本成功
-            hit = self._entered_signal_hit(cur, scene_rect, threshold)
-            if hit is not None:
-                key, score = hit
-                ctx.log(f"已进本（识别到「{self._ENTERED_LABELS[key]}」，{score:.3f}）。", level="hit")
-                return "ok"
-
-            # ② 拓印弹窗：自动临摹+上传 → 队长重新点「进入」→ 重置等待窗继续轮询
-            if tuo_title is not None and cur is not None and vision.match(cur, tuo_title, threshold) is not None:
-                ctx.log("检测到「拓印」临摹界面，自动临摹后重新点「进入」…", level="hit")
-                if not self._handle_tuoying(ctx, regions, threshold):
-                    return "abort"
-                tuo_reenters += 1
-                if tuo_reenters > tuo_reenter_max:
-                    ctx.log("拓印重进次数超限（仍反复弹窗），中止。", level="error")
-                    return "abort"
-                self._focus(ctx)
-                if not self._click_enter_multi(ctx, loop, regions, threshold, step_to):
-                    ctx.log("拓印临摹完成后重新点「进入」失败，中止。", level="error")
-                    return "abort"
-                ctx.log("拓印临摹完成，队长重新点「进入」…", level="info")
-                self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
-                start_t = time.time()
-                deadline = start_t + wait_sec
-                dialog_gone = False
-                extended = False
-                continue
-
-            # ③ 准备：标了「准备」按钮才轮询各队员窗口点准备（队长不等）；可选 ready_popup 仅作提示信号
-            if ready_tpl is not None and members:
-                rp = self.flags.get("ready_popup")
-                if not ready_logged and rp is not None and cur is not None \
-                        and vision.match(cur, rp, threshold) is not None:
-                    ready_logged = True
-                    ctx.log("队长窗口弹出准备弹窗，开始轮询各队员点「准备」（队长无准备按钮、不等待队长）。",
-                            level="info")
-                members = self._process_ready_once(ctx, members, regions, threshold)
+            now = time.time()
+            # 等队员准备期间：先处理队员窗口（识别走不遮挡的后台抓图，命中后才切前台点击），
+            # 不再每轮先切回队长抓图；队长窗口降频扫描，队员全部就绪后恢复每轮必扫。
+            if ready_tpls and members:
+                members = self._process_ready_once(ctx, members, regions, threshold,
+                                                   miss_diags=ready_diags)
                 if not members:
                     # 队员全部就绪/已进本：剩下只等队长窗口的进本标识（下一拍 ① 承接）
                     self._focus(ctx)
+                    last_captain_scan = 0.0
 
-            # 选择副本界面状态：点完「进入」后该界面会关闭，用来区分「点击没生效」与「已生效/加载中」
-            dialog_visible = self._selection_dialog_visible(cur, threshold)
-            if dialog_visible is False and not dialog_gone:
-                dialog_gone = True
-                ctx.log("「选择副本」界面已关闭，点击已生效，继续等待进本标识…", level="info")
-            elif dialog_visible is True and dialog_gone:
-                ctx.log("「选择副本」界面重新出现，判定尚未进本，返回队长重新点「进入」。", level="warn")
-                return "retry"
+            scan_captain = (not (ready_tpls and members)) or \
+                           (now - last_captain_scan >= READY_CAPTAIN_SCAN_SEC)
+            if scan_captain:
+                last_captain_scan = now
+                # 始终在队长窗口检测（队员准备点击会短暂切前台，队员全部就绪后由上面 _focus 回队长）
+                if not ctx.window.is_foreground():
+                    ctx.window.activate()
+                scene_rect = self._scene_rect(ctx, regions)
+                cur = ctx.window.grab_screen(scene_rect) if scene_rect else None
+
+                # ① 进本标识优先：跳过剧情/小闹钟 任一出现即判进本成功
+                hit = self._entered_signal_hit(cur, scene_rect, threshold)
+                if hit is not None:
+                    key, score = hit
+                    ctx.log(f"已进本（识别到「{self._ENTERED_LABELS[key]}」，{score:.3f}）。", level="hit")
+                    return "ok"
+
+                # ② 拓印弹窗：自动临摹+上传 → 队长重新点「进入」→ 重置等待窗继续轮询
+                if tuo_title is not None and cur is not None and vision.match(cur, tuo_title, threshold) is not None:
+                    ctx.log("检测到「拓印」临摹界面，自动临摹后重新点「进入」…", level="hit")
+                    if not self._handle_tuoying(ctx, regions, threshold):
+                        return "abort"
+                    tuo_reenters += 1
+                    if tuo_reenters > tuo_reenter_max:
+                        ctx.log("拓印重进次数超限（仍反复弹窗），中止。", level="error")
+                        return "abort"
+                    self._focus(ctx)
+                    if not self._click_enter_multi(ctx, loop, regions, threshold, step_to):
+                        ctx.log("拓印临摹完成后重新点「进入」失败，中止。", level="error")
+                        return "abort"
+                    ctx.log("拓印临摹完成，队长重新点「进入」…", level="info")
+                    self._interruptible_sleep(ctx, self._jitter(0.6, ctx))
+                    start_t = time.time()
+                    deadline = start_t + wait_sec
+                    dialog_gone = False
+                    dialog_visible = None
+                    extended = False
+                    ready_diags.clear()
+                    continue
+
+                # ③ 准备弹窗标志：可选 ready_popup 仅作提示信号（队员点准备在循环开头已处理）
+                if ready_tpl is not None and members:
+                    rp = self.flags.get("ready_popup")
+                    if not ready_logged and rp is not None and cur is not None \
+                            and vision.match(cur, rp, threshold) is not None:
+                        ready_logged = True
+                        ctx.log("队长窗口弹出准备弹窗，开始轮询各队员点「准备」（队长无准备按钮、不等待队长）。",
+                                level="info")
+
+                # 选择副本界面状态：点完「进入」后该界面会关闭，用来区分「点击没生效」与「已生效/加载中」
+                dialog_visible = self._selection_dialog_visible(cur, threshold)
+                if dialog_visible is False and not dialog_gone:
+                    dialog_gone = True
+                    ctx.log("「选择副本」界面已关闭，点击已生效，继续等待进本标识…", level="info")
+                elif dialog_visible is True and dialog_gone:
+                    ctx.log("「选择副本」界面重新出现，判定尚未进本，返回队长重新点「进入」。", level="warn")
+                    return "retry"
 
             now = time.time()
             if now > deadline:
                 if ready_tpl is not None and members:
+                    # 轮询期间失败只留内存，超时才落盘一张诊断图
+                    for w, role in members:
+                        d = ready_diags.get((id(w), role))
+                        if d is not None:
+                            d.flush()
                     names = "、".join(w.label for w, _ in members)
                     ctx.log(f"等「准备/进本」超时 {wait_sec:.0f}s，仍未就绪：{names} → "
                             "交回队长重新点「进入」。", level="warn")
@@ -930,7 +980,8 @@ class DungeonBaseTask(TuoyingFlow, Task):
                             f"（可能加载慢或被弹窗遮挡）；{state_txt}；按已进本继续副本内轮询。",
                             level="warn")
                     return "ok"
-            self._interruptible_sleep(ctx, self._jitter(tick, ctx))
+            tick_sec = READY_POLL_SEC if (ready_tpls and members) else tick
+            self._interruptible_sleep(ctx, self._jitter(tick_sec, ctx))
         return "abort"
 
     _ENTERED_LABELS = {"skip": "跳过剧情", "clock": "小闹钟"}
@@ -945,33 +996,96 @@ class DungeonBaseTask(TuoyingFlow, Task):
                 return key, m[2]
         return None
 
-    def _process_ready_once(self, ctx, members, regions, threshold):
+    def _ready_templates(self):
+        """队员准备按钮模板列表 [(key, tpl)]：ready 必标，ready_alt1/alt2 为可选动效帧模板。"""
+        flags = self.flags or {}
+        out = []
+        for key in ("ready",) + tuple(READY_ALT_TPL_KEYS):
+            tpl = flags.get(key)
+            if tpl is not None:
+                out.append((key, tpl))
+        return out
+
+    def _match_ready(self, cur, tpls, threshold, rect, diag=None):
+        """在帧里找准备按钮：所有准备模板任一命中即返回 (cx, cy, score)；失败只记入 diag（不落盘）。"""
+        if cur is None:
+            return None
+        for key, tpl in tpls:
+            hit = vision.match(cur, tpl, threshold, template_name=key, task_name=self.name,
+                               window_rect=rect, miss_diag=diag)
+            if hit is not None:
+                if diag is not None:
+                    diag.mark_hit()
+                return hit
+        return None
+
+    def _process_ready_once(self, ctx, members, regions, threshold, miss_diags=None):
         """一个轮询节拍内对各【队员】窗口做一次准备处理（非阻塞、不点队长）：
-          · 窗口已没了 / 队员已直接进本（副本内标志）→ 视为就绪，移出等待；
-          · 命中「准备」按钮 → 用该队员自己的鼠标点掉，移出等待。
+          · 先认「准备」按钮（ready + 可选动效帧模板；未命中但分数接近阈值时隔一小会儿再抓一帧重认）；
+          · 命中 → 切该队员窗口到前台、用该队员自己的鼠标快速点掉，移出等待；
+          · 未命中 → 复用同一帧判断是否已直接进本（副本内标志），是则移出等待；
+          · 窗口已没了 → 视为就绪，移出等待。
+        识别阶段不再预先切前台（不遮挡时 grab_screen 后台直接抓），只有真要点击才切窗，省掉每个
+        队员的切窗等待；失败诊断只在内存累积（miss_diags），由调用方超时时才落盘。
         返回仍未就绪的成员列表。成员窗口对象/矩形自成一套（避免 _occluded 误判，user 2026-10-09）。"""
-        tpl = self.flags.get("ready")
+        tpls = self._ready_templates()
+        if not tpls:
+            return list(members)
         remaining = list(members)
         for wctx, role in list(remaining):
+            dkey = (id(wctx), role)
             if wctx.window.rect() is None:
                 remaining.remove((wctx, role))
+                if miss_diags is not None:
+                    miss_diags.pop(dkey, None)
                 continue
+            rect = self._scene_rect(wctx, regions)
+            if rect is None:
+                continue
+            diag = None
+            if miss_diags is not None:
+                diag = miss_diags.get(dkey)
+                if diag is None:
+                    diag = vision.MissDiagnostic(self.name, "ready", threshold, rect)
+                    miss_diags[dkey] = diag
+            cur = wctx.window.grab_screen(rect)
+            hit = self._match_ready(cur, tpls, threshold, rect, diag)
+            if hit is None and cur is not None and self._in_dungeon_frame(cur, threshold):
+                wctx.log(f"（{wctx.label}）已直接进入副本（跳过准备弹窗），无需点准备。", level="info")
+                remaining.remove((wctx, role))
+                if miss_diags is not None:
+                    miss_diags.pop(dkey, None)
+                continue
+            # 动效兜底：本帧没认出但最佳分数接近阈值（按钮在、只是动画相位不同）→ 短间隔再抓一帧重认
+            near = (diag is not None
+                    and float(getattr(diag, "best_score", -1.0)) >= float(threshold) - READY_BURST_NEAR_MISS)
+            got = 0
+            while hit is None and cur is not None and near and got < READY_BURST_FRAMES - 1:
+                got += 1
+                time.sleep(READY_BURST_GAP)
+                cur2 = wctx.window.grab_screen(rect)
+                if cur2 is None:
+                    break
+                hit = self._match_ready(cur2, tpls, threshold, rect, diag)
+                if hit is None and self._in_dungeon_frame(cur2, threshold):
+                    wctx.log(f"（{wctx.label}）已直接进入副本（跳过准备弹窗），无需点准备。", level="info")
+                    remaining.remove((wctx, role))
+                    if miss_diags is not None:
+                        miss_diags.pop(dkey, None)
+                    break
+            if hit is None:
+                continue
+            # 真要点击才切前台（多开窗口被遮挡/非前台时点击会被吞）
             if not wctx.window.is_foreground():
                 if not wctx.window.activate():
                     continue
-            rect = self._scene_rect(wctx, regions)
-            cur = wctx.window.grab_screen(rect) if rect else None
-            if self._in_dungeon_scene(wctx, regions, threshold):
-                wctx.log(f"（{wctx.label}）已直接进入副本（跳过准备弹窗），无需点准备。", level="info")
-                remaining.remove((wctx, role))
-                continue
-            hit = vision.match(cur, tpl, threshold, template_name="ready", task_name=self.name,
-                               window_rect=rect, diagnose_on_miss=True) if cur is not None else None
-            if hit is not None:
-                sx, sy = (rect[0] if rect else 0), (rect[1] if rect else 0)
-                self.click_after_hit(ctx, sx + hit[0], sy + hit[1], mouse=wctx.mouse)
-                wctx.log(f"（{wctx.label}）已点准备。", level="hit")
-                remaining.remove((wctx, role))
+            sx, sy = rect[0], rect[1]
+            self.click_after_hit(ctx, sx + hit[0], sy + hit[1], mouse=wctx.mouse,
+                                 speed=READY_CLICK_SPEED)
+            wctx.log(f"（{wctx.label}）已点准备。", level="hit")
+            remaining.remove((wctx, role))
+            if miss_diags is not None:
+                miss_diags.pop(dkey, None)
         return remaining
 
     # ---- 开活动 → 找本副本卡片 → 点「参加」----

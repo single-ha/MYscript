@@ -240,6 +240,7 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
       xiashi_tab                   侠士进副本前先点的「侠士区」标签页
       ready                        侠士「准备」按钮：队员窗口准备弹窗里可点的按钮（必点）；⚠ 队长窗口的
                                准备弹窗里没有此按钮，识别「准备已弹出」用 ready_popup（弹窗本身）
+      ready_alt1 / ready_alt2      可选：准备按钮动效其他阶段的模板（按钮有动画时任一命中即点）
       ready_popup                  侠士本准备弹窗：准备弹窗本身的特征（标题/边框，可选；不是准备按钮）——
                                不在队长窗识别出它就没有「准备已弹出」信号
     副本结束判定已改为右侧任务栏区域(nav_region) OCR 识别「完成」：不再用 settlement 模板、不再识别结算界面。
@@ -312,6 +313,8 @@ enter_dungeon                选择副本对话框里的「进入」按钮（普
             "enter_dungeon": None,   # 选择副本对话框里的「进入」按钮（普通/侠士共用）
             "xiashi_tab": None,      # 侠士进副本前先点的「侠士区」标签页（仅侠士用）
             "ready": None,           # 侠士进副本后各队员弹的「准备」按钮（队长不弹）
+            "ready_alt1": None,      # 准备按钮动效帧2（可选：按钮有动画时再框另一相位，任一命中即点）
+            "ready_alt2": None,      # 准备按钮动效帧3（可选）
         },
         "selected": ["dt_70_common", "dt_60_common1", "dt_60_common2",
                      "dt_70_xiashi", "dt_60_xiashi"],
